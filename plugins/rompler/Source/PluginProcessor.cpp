@@ -85,7 +85,9 @@ void RomplerProcessor::syncBlockParameters() noexcept
     if (requestedOsIndex != cachedOsFactorIndex_)
     {
         cachedOsFactorIndex_ = requestedOsIndex;
-        setLatencySamples (busProcessor_.getLatencySamples (cachedOsFactorIndex_));
+        pendingLatencySamples_.store (busProcessor_.getLatencySamples (cachedOsFactorIndex_),
+                                      std::memory_order_release);
+        queueAsyncFlag (mirrorLatency);
     }
 
     const int requestedLegato = static_cast<int> (value (ParamIDs::voiceLegato,
@@ -103,7 +105,9 @@ void RomplerProcessor::syncBlockParameters() noexcept
     blockParameters_.curveId = static_cast<int> (value (ParamIDs::voiceCurve, 0.0f));
     blockParameters_.velToDriveDb = value (ParamIDs::voiceVelToDrive, 0.0f);
     blockParameters_.filterRouting = static_cast<int> (value (ParamIDs::voiceFilterRouting, 0.0f));
-    blockParameters_.filterOffsetCents = value (ParamIDs::voiceFilterOffset, 0.0f);
+    if ((pendingAsyncFlags_.load (std::memory_order_acquire) & mirrorFilterOffset) == 0)
+        realtimeFilterOffsetCents_.store (value (ParamIDs::voiceFilterOffset, 0.0f), std::memory_order_relaxed);
+    blockParameters_.filterOffsetCents = realtimeFilterOffsetCents_.load (std::memory_order_relaxed);
     blockParameters_.polyphony = static_cast<int> (value (ParamIDs::polyLimit,
                                                            static_cast<float> (VoicePool::maxVoices)));
     blockParameters_.attackMs = value (ParamIDs::envAttack, 0.0f);
@@ -116,7 +120,9 @@ void RomplerProcessor::syncBlockParameters() noexcept
     blockParameters_.pan = panCc10_;
     blockParameters_.tapeDrivePercent = value (ParamIDs::busTapeDrive, 0.0f);
     blockParameters_.foldPercent = value (ParamIDs::busFold, 0.0f);
-    blockParameters_.filterCutoffHz = value (ParamIDs::busFilterCutoff, 20000.0f);
+    if ((pendingAsyncFlags_.load (std::memory_order_acquire) & mirrorBusCutoff) == 0)
+        realtimeBusCutoffHz_.store (value (ParamIDs::busFilterCutoff, 20000.0f), std::memory_order_relaxed);
+    blockParameters_.filterCutoffHz = realtimeBusCutoffHz_.load (std::memory_order_relaxed);
     blockParameters_.filterResonancePercent = value (ParamIDs::busFilterResonance, 0.0f);
     blockParameters_.compThreshold = value (ParamIDs::compThreshold, -18.0f);
     blockParameters_.compRatio = value (ParamIDs::compRatio, 3.0f);
@@ -230,15 +236,21 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, SF2Loa
             case 71:
                 if (auto* param = apvts_.getParameter (ParamIDs::voiceFilterOffset))
                 {
-                    param->setValueNotifyingHost (normalizedCc);
-                    blockParameters_.filterOffsetCents = param->convertFrom0to1 (normalizedCc);
+                    const auto filterOffset = param->convertFrom0to1 (normalizedCc);
+                    realtimeFilterOffsetCents_.store (filterOffset, std::memory_order_relaxed);
+                    blockParameters_.filterOffsetCents = filterOffset;
+                    pendingFilterOffsetNormalized_.store (normalizedCc, std::memory_order_release);
+                    queueAsyncFlag (mirrorFilterOffset);
                 }
                 break;
             case 74:
                 if (auto* param = apvts_.getParameter (ParamIDs::busFilterCutoff))
                 {
-                    param->setValueNotifyingHost (normalizedCc);
-                    blockParameters_.filterCutoffHz = param->convertFrom0to1 (normalizedCc);
+                    const auto busCutoff = param->convertFrom0to1 (normalizedCc);
+                    realtimeBusCutoffHz_.store (busCutoff, std::memory_order_relaxed);
+                    blockParameters_.filterCutoffHz = busCutoff;
+                    pendingBusCutoffNormalized_.store (normalizedCc, std::memory_order_release);
+                    queueAsyncFlag (mirrorBusCutoff);
                 }
                 break;
             default:
@@ -701,14 +713,42 @@ void RomplerProcessor::requestQuickSlot (int slot) noexcept
     if (slot < 1 || slot > 8)
         return;
     pendingQuickSlot_.store (slot, std::memory_order_release);
+    queueAsyncFlag (quickSlot);
+}
+
+void RomplerProcessor::queueAsyncFlag (unsigned int flag) noexcept
+{
+    pendingAsyncFlags_.fetch_or (flag, std::memory_order_release);
     triggerAsyncUpdate();
+}
+
+void RomplerProcessor::mirrorNormalizedParameter (const char* parameterId, float normalizedValue)
+{
+    if (auto* parameter = apvts_.getParameter (parameterId))
+        parameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, normalizedValue));
 }
 
 void RomplerProcessor::handleAsyncUpdate()
 {
-    const auto slot = pendingQuickSlot_.exchange (0, std::memory_order_acquire);
-    if (slot != 0 && onQuickSlotRequested)
-        onQuickSlotRequested (slot);
+    const auto flags = pendingAsyncFlags_.exchange (0, std::memory_order_acq_rel);
+    if ((flags & mirrorFilterOffset) != 0)
+        mirrorNormalizedParameter (ParamIDs::voiceFilterOffset,
+                                   pendingFilterOffsetNormalized_.load (std::memory_order_acquire));
+    if ((flags & mirrorBusCutoff) != 0)
+        mirrorNormalizedParameter (ParamIDs::busFilterCutoff,
+                                   pendingBusCutoffNormalized_.load (std::memory_order_acquire));
+    if ((flags & mirrorLatency) != 0)
+    {
+        const auto latencySamples = pendingLatencySamples_.exchange (-1, std::memory_order_acq_rel);
+        if (latencySamples >= 0)
+            setLatencySamples (latencySamples);
+    }
+    if ((flags & quickSlot) != 0)
+    {
+        const auto slot = pendingQuickSlot_.exchange (0, std::memory_order_acq_rel);
+        if (slot != 0 && onQuickSlotRequested)
+            onQuickSlotRequested (slot);
+    }
 }
 
 void RomplerProcessor::postNote (int note, bool on, int velocity)

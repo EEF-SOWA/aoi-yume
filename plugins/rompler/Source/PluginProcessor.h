@@ -56,6 +56,20 @@ public:
 
     [[nodiscard]] juce::AudioProcessorValueTreeState& getValueTreeState() noexcept { return apvts_; }
 
+    // Test-only observability for the audio-thread-to-message-thread mailbox.
+    [[nodiscard]] float getRealtimeFilterOffsetForTesting() const noexcept
+    {
+        return realtimeFilterOffsetCents_.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] float getRealtimeBusCutoffForTesting() const noexcept
+    {
+        return realtimeBusCutoffHz_.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] int getPendingLatencyForTesting() const noexcept
+    {
+        return pendingLatencySamples_.load (std::memory_order_relaxed);
+    }
+
     /** Capture the audible preset state; engine budget parameters are excluded. */
     [[nodiscard]] PresetDocument capturePreset() const;
 
@@ -185,8 +199,22 @@ public:
     [[nodiscard]] juce::File getBundledSoundFontsDirectory() const noexcept;
 
 private:
+    enum PendingAsyncFlag : unsigned int
+    {
+        mirrorFilterOffset = 1u << 0,
+        mirrorBusCutoff = 1u << 1,
+        mirrorLatency = 1u << 2,
+        quickSlot = 1u << 3
+    };
+
     void handleAsyncUpdate() override;
+    void queueAsyncFlag (unsigned int flag) noexcept;
+    void mirrorNormalizedParameter (const char* parameterId, float normalizedValue);
+    std::atomic<unsigned int> pendingAsyncFlags_ { 0 };
     std::atomic<int> pendingQuickSlot_ { 0 };
+    std::atomic<float> pendingFilterOffsetNormalized_ { 0.5f };
+    std::atomic<float> pendingBusCutoffNormalized_ { 1.0f };
+    std::atomic<int> pendingLatencySamples_ { -1 };
     /** Cap on buffered message-thread note events; see postNote(). */
     static constexpr std::size_t maxQueuedNotes = 256;
     struct UiNoteEvent
@@ -289,6 +317,12 @@ private:
     float masterVolumeCc7_ = 1.0f;
     float expressionCc11_ = 1.0f;
     float panCc10_ = 0.5f;
+
+    // CC71/74 update these immediately in the audio callback. Until their
+    // deferred APVTS mirrors land, syncBlockParameters keeps these values
+    // instead of reapplying the stale host-side parameter value.
+    std::atomic<float> realtimeFilterOffsetCents_ { 0.0f };
+    std::atomic<float> realtimeBusCutoffHz_ { 20000.0f };
 
     // Mirrors the voiceLegato APVTS param at the block boundary, the same
     // pattern as cachedOsFactorIndex_: a UI/automation change to the param is

@@ -192,3 +192,48 @@ TEST_CASE ("UI queue drains and recovers while no SoundFont is active", "[rt][mi
     fixture.processor.processBlock (buffer, midi);
     REQUIRE (fixture.processor.consumeUiNoteQueueOverflow());
 }
+
+TEST_CASE ("CC filter controls update DSP before their host mirrors", "[rt][handoff]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    auto& state = fixture.processor.getValueTreeState();
+    auto* filterOffset = state.getParameter (aod::ParamIDs::voiceFilterOffset);
+    auto* busCutoff = state.getParameter (aod::ParamIDs::busFilterCutoff);
+    REQUIRE (filterOffset != nullptr);
+    REQUIRE (busCutoff != nullptr);
+
+    const auto previousFilterOffset = filterOffset->getValue();
+    const auto previousBusCutoff = busCutoff->getValue();
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, 71, 127), 0);
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, 74, 0), 0);
+
+    fixture.processor.processBlock (buffer, midi);
+
+    REQUIRE (fixture.processor.getRealtimeFilterOffsetForTesting() == Catch::Approx (4800.0f));
+    REQUIRE (fixture.processor.getRealtimeBusCutoffForTesting() == Catch::Approx (20.0f));
+    REQUIRE (filterOffset->getValue() == Catch::Approx (previousFilterOffset));
+    REQUIRE (busCutoff->getValue() == Catch::Approx (previousBusCutoff));
+
+}
+
+TEST_CASE ("oversampling latency waits for the async host update", "[rt][handoff]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    fixture.processor.processBlock (buffer, midi);
+    const int latencyBeforeBlock = fixture.processor.getLatencySamples();
+    fixture.setParam (aod::ParamIDs::busOsFactor, 3.0f);
+    fixture.processor.processBlock (buffer, midi);
+
+    REQUIRE (fixture.processor.getPendingLatencyForTesting() >= 0);
+    REQUIRE (fixture.processor.getLatencySamples() == latencyBeforeBlock);
+}
