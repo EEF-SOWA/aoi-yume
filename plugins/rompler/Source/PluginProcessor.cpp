@@ -247,6 +247,7 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, SF2Loa
                     const auto filterOffset = param->convertFrom0to1 (normalizedCc);
                     realtimeFilterOffsetCents_.store (filterOffset, std::memory_order_relaxed);
                     blockParameters_.filterOffsetCents = filterOffset;
+                    filterOffsetCcGeneration_.fetch_add (1, std::memory_order_acq_rel);
                     pendingFilterOffsetNormalized_.store (normalizedCc, std::memory_order_release);
                     pendingFilterOffsetObservedNormalized_.store (param->getValue(), std::memory_order_release);
                     filterOffsetCcGeneration_.fetch_add (1, std::memory_order_release);
@@ -259,6 +260,7 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, SF2Loa
                     const auto busCutoff = param->convertFrom0to1 (normalizedCc);
                     realtimeBusCutoffHz_.store (busCutoff, std::memory_order_relaxed);
                     blockParameters_.filterCutoffHz = busCutoff;
+                    busCutoffCcGeneration_.fetch_add (1, std::memory_order_acq_rel);
                     pendingBusCutoffNormalized_.store (normalizedCc, std::memory_order_release);
                     pendingBusCutoffObservedNormalized_.store (param->getValue(), std::memory_order_release);
                     busCutoffCcGeneration_.fetch_add (1, std::memory_order_release);
@@ -744,23 +746,75 @@ void RomplerProcessor::timerCallback()
     const auto flags = pendingAsyncFlags_.exchange (0, std::memory_order_acq_rel);
     if ((flags & mirrorFilterOffset) != 0)
     {
-        const auto generation = filterOffsetCcGeneration_.load (std::memory_order_acquire);
-        const auto capturedValue = pendingFilterOffsetNormalized_.load (std::memory_order_acquire);
-        const auto observedValue = pendingFilterOffsetObservedNormalized_.load (std::memory_order_acquire);
-        if (auto* parameter = apvts_.getParameter (ParamIDs::voiceFilterOffset))
-            if (std::abs (parameter->getValue() - observedValue) <= 1.0e-6f)
-                mirrorNormalizedParameter (ParamIDs::voiceFilterOffset, capturedValue);
-        filterOffsetMirroredGeneration_.store (generation, std::memory_order_release);
+        for (;;)
+        {
+            const auto generation = filterOffsetCcGeneration_.load (std::memory_order_acquire);
+            if ((generation & 1u) != 0)
+                continue;
+
+            const auto capturedValue = pendingFilterOffsetNormalized_.load (std::memory_order_acquire);
+            const auto observedValue = pendingFilterOffsetObservedNormalized_.load (std::memory_order_acquire);
+            if (beforeControllerMirrorForTesting_)
+                beforeControllerMirrorForTesting_();
+            if (filterOffsetCcGeneration_.load (std::memory_order_acquire) != generation)
+                continue;
+
+            if (auto* parameter = apvts_.getParameter (ParamIDs::voiceFilterOffset))
+            {
+                const auto currentValue = parameter->getValue();
+                const bool hostValueUnchanged = std::abs (currentValue - observedValue) <= 1.0e-6f;
+                const bool ownPriorMirror = hasMirroredFilterOffset_
+                    && std::abs (currentValue - lastMirroredFilterOffsetNormalized_) <= 1.0e-6f;
+                if (hostValueUnchanged || ownPriorMirror)
+                {
+                    mirrorNormalizedParameter (ParamIDs::voiceFilterOffset, capturedValue);
+                    lastMirroredFilterOffsetNormalized_ = capturedValue;
+                    hasMirroredFilterOffset_ = true;
+                }
+            }
+
+            if (filterOffsetCcGeneration_.load (std::memory_order_acquire) == generation)
+            {
+                filterOffsetMirroredGeneration_.store (generation, std::memory_order_release);
+                break;
+            }
+        }
     }
     if ((flags & mirrorBusCutoff) != 0)
     {
-        const auto generation = busCutoffCcGeneration_.load (std::memory_order_acquire);
-        const auto capturedValue = pendingBusCutoffNormalized_.load (std::memory_order_acquire);
-        const auto observedValue = pendingBusCutoffObservedNormalized_.load (std::memory_order_acquire);
-        if (auto* parameter = apvts_.getParameter (ParamIDs::busFilterCutoff))
-            if (std::abs (parameter->getValue() - observedValue) <= 1.0e-6f)
-                mirrorNormalizedParameter (ParamIDs::busFilterCutoff, capturedValue);
-        busCutoffMirroredGeneration_.store (generation, std::memory_order_release);
+        for (;;)
+        {
+            const auto generation = busCutoffCcGeneration_.load (std::memory_order_acquire);
+            if ((generation & 1u) != 0)
+                continue;
+
+            const auto capturedValue = pendingBusCutoffNormalized_.load (std::memory_order_acquire);
+            const auto observedValue = pendingBusCutoffObservedNormalized_.load (std::memory_order_acquire);
+            if (beforeControllerMirrorForTesting_)
+                beforeControllerMirrorForTesting_();
+            if (busCutoffCcGeneration_.load (std::memory_order_acquire) != generation)
+                continue;
+
+            if (auto* parameter = apvts_.getParameter (ParamIDs::busFilterCutoff))
+            {
+                const auto currentValue = parameter->getValue();
+                const bool hostValueUnchanged = std::abs (currentValue - observedValue) <= 1.0e-6f;
+                const bool ownPriorMirror = hasMirroredBusCutoff_
+                    && std::abs (currentValue - lastMirroredBusCutoffNormalized_) <= 1.0e-6f;
+                if (hostValueUnchanged || ownPriorMirror)
+                {
+                    mirrorNormalizedParameter (ParamIDs::busFilterCutoff, capturedValue);
+                    lastMirroredBusCutoffNormalized_ = capturedValue;
+                    hasMirroredBusCutoff_ = true;
+                }
+            }
+
+            if (busCutoffCcGeneration_.load (std::memory_order_acquire) == generation)
+            {
+                busCutoffMirroredGeneration_.store (generation, std::memory_order_release);
+                break;
+            }
+        }
     }
     if ((flags & mirrorLatency) != 0)
     {

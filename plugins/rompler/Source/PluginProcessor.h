@@ -72,6 +72,14 @@ public:
     }
     /** Test-only: synchronously drain the message-thread timer mailbox. */
     void drainDeferredWorkForTesting() { timerCallback(); }
+    /**
+        Test-only seam for interleaving a new MIDI CC after timerCallback()
+        snapshots a controller mailbox but before it touches APVTS.
+    */
+    void setBeforeControllerMirrorForTesting (std::function<void()> hook)
+    {
+        beforeControllerMirrorForTesting_ = std::move (hook);
+    }
 
     /** Capture the audible preset state; engine budget parameters are excluded. */
     [[nodiscard]] PresetDocument capturePreset() const;
@@ -219,15 +227,23 @@ private:
     std::atomic<int> pendingQuickSlot_ { 0 };
     std::atomic<float> pendingFilterOffsetNormalized_ { 0.5f };
     std::atomic<float> pendingBusCutoffNormalized_ { 1.0f };
-    // A CC owns the realtime value until this exact generation is acknowledged
-    // by timerCallback(). The observed APVTS value lets the message thread
-    // suppress an obsolete CC write after newer host automation.
+    // The audio thread uses each generation as a seqlock: odd while it writes
+    // the snapshot, even when stable. timerCallback() only acknowledges the
+    // exact even generation that it consumed. The observed APVTS value lets
+    // the message thread suppress an obsolete CC write after host automation.
     std::atomic<float> pendingFilterOffsetObservedNormalized_ { 0.5f };
     std::atomic<float> pendingBusCutoffObservedNormalized_ { 1.0f };
     std::atomic<std::uint64_t> filterOffsetCcGeneration_ { 0 };
     std::atomic<std::uint64_t> filterOffsetMirroredGeneration_ { 0 };
     std::atomic<std::uint64_t> busCutoffCcGeneration_ { 0 };
     std::atomic<std::uint64_t> busCutoffMirroredGeneration_ { 0 };
+    // Timer-thread only. These distinguish APVTS changes made by our previous
+    // mirror from genuine newer host automation when a subsequent CC arrives.
+    float lastMirroredFilterOffsetNormalized_ = 0.0f;
+    float lastMirroredBusCutoffNormalized_ = 1.0f;
+    bool hasMirroredFilterOffset_ = false;
+    bool hasMirroredBusCutoff_ = false;
+    std::function<void()> beforeControllerMirrorForTesting_;
     std::atomic<int> pendingLatencySamples_ { -1 };
     /** Cap on buffered message-thread note events; see postNote(). */
     static constexpr std::size_t maxQueuedNotes = 256;

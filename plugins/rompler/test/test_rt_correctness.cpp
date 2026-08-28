@@ -118,6 +118,14 @@ void pumpMessageLoop (aod::RomplerProcessor& processor)
     // the same timer callback synchronously on its message/test thread.
     processor.drainDeferredWorkForTesting();
 }
+
+void processController (aod::RomplerProcessor& processor, int controller, int value)
+{
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, controller, value), 0);
+    processor.processBlock (buffer, midi);
+}
 } // namespace
 
 TEST_CASE ("host note-on starts rendering at its MIDI sample offset", "[rt][midi]")
@@ -257,6 +265,46 @@ TEST_CASE ("rapid CC filter updates mirror only the latest value", "[rt][handoff
     const auto expectedNormalized = filterOffset->convertTo0to1 (
         filterOffset->convertFrom0to1 (112.0f / 127.0f));
     REQUIRE (filterOffset->getValue() == Catch::Approx (expectedNormalized));
+}
+
+TEST_CASE ("CC handoff retains an update published while its prior mirror is in flight", "[rt][handoff]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    const auto verifyController = [&] (int controller, const char* parameterId, int firstCc, int latestCc,
+                                       float (aod::RomplerProcessor::*realtimeValue)() const noexcept)
+    {
+        auto* parameter = fixture.processor.getValueTreeState().getParameter (parameterId);
+        REQUIRE (parameter != nullptr);
+
+        processController (fixture.processor, controller, firstCc);
+        bool publishedLatest = false;
+        fixture.processor.setBeforeControllerMirrorForTesting ([&]
+        {
+            if (! publishedLatest)
+            {
+                publishedLatest = true;
+                processController (fixture.processor, controller, latestCc);
+            }
+        });
+        fixture.processor.drainDeferredWorkForTesting();
+        fixture.processor.setBeforeControllerMirrorForTesting ({ });
+        fixture.processor.drainDeferredWorkForTesting();
+
+        const auto expected = parameter->convertTo0to1 (
+            parameter->convertFrom0to1 (latestCc / 127.0f));
+        REQUIRE (publishedLatest);
+        REQUIRE (parameter->getValue() == Catch::Approx (expected));
+        REQUIRE ((fixture.processor.*realtimeValue)()
+                 == Catch::Approx (parameter->convertFrom0to1 (expected)));
+    };
+
+    verifyController (71, aod::ParamIDs::voiceFilterOffset, 16, 112,
+                      &aod::RomplerProcessor::getRealtimeFilterOffsetForTesting);
+    verifyController (74, aod::ParamIDs::busFilterCutoff, 112, 16,
+                      &aod::RomplerProcessor::getRealtimeBusCutoffForTesting);
 }
 
 TEST_CASE ("newer host automation suppresses a stale CC host mirror", "[rt][handoff]")
