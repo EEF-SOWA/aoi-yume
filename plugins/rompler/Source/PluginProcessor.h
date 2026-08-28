@@ -2,8 +2,6 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
-#include <queue>
-#include <mutex>
 #include <tuple>
 #include <functional>
 
@@ -14,6 +12,7 @@
 #include "DynamicsProcessor.h"
 #include "FxProcessor.h"
 #include "PresetModel.h"
+#include "RealtimeQueue.h"
 
 namespace aod
 {
@@ -184,6 +183,12 @@ private:
     std::atomic<int> pendingQuickSlot_ { 0 };
     /** Cap on buffered message-thread note events; see postNote(). */
     static constexpr std::size_t maxQueuedNotes = 256;
+    struct UiNoteEvent
+    {
+        int note;
+        int velocity;
+        bool noteOn;
+    };
     static constexpr int maxBanks = 4;
     /** Total pitch-wheel swing in each direction, per the design spec. */
     static constexpr float kPitchBendRangeSemitones = 2.0f;
@@ -213,10 +218,10 @@ private:
     /** Set once the bundled font has been offered up; see loadBundledSoundFont(). */
     bool bundledFontLoaded_ = false;
 
-    // Message-thread -> audio-thread note events. Bounded; if the host is not
-    // running we drop rather than grow unbounded.
-    std::queue<std::tuple<int, bool, int>> noteQueue_;
-    std::mutex noteQueueMutex_;
+    // Message-thread -> audio-thread note events. Bounded and lock-free; if
+    // the host is not running we drop rather than grow unbounded.
+    SpscQueue<UiNoteEvent, maxQueuedNotes + 1> noteQueue_;
+    std::atomic<bool> noteQueueOverflowed_ { false };
 
     // Shared MIDI-performance state (see the postXxx()/getXxx() block above).
     // Written by processBlock() from host MIDI, and by the UI wheel widgets

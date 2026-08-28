@@ -10,7 +10,8 @@ add_executable(rompler_tests
     test_processor_presets.cpp
     test_preset_browser_overlay.cpp
     test_knob_init_state.cpp
-    test_editor_preset_header.cpp)
+    test_editor_preset_header.cpp
+    test_realtime_queue.cpp)
 
 # EONDS50 carries the JucePlugin_* definitions PUBLIC, but JUCE modules
 # are linked PRIVATE on the shared-code target by convention, so their include

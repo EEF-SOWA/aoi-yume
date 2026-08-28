@@ -102,26 +102,19 @@ void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const int numSamples = buffer.getNumSamples();
 
     // Drain UI / computer-keyboard note events first (message thread).
-    std::queue<std::tuple<int, bool, int>> uiNotes;
+    UiNoteEvent uiNote {};
+    while (noteQueue_.tryPop (uiNote))
     {
-        const std::lock_guard lock (noteQueueMutex_);
-        uiNotes = std::move (noteQueue_);
-        noteQueue_ = {};
-    }
-    while (!uiNotes.empty())
-    {
-        const auto [note, on, velocity] = uiNotes.front();
-        uiNotes.pop();
-        if (on)
+        if (uiNote.noteOn)
         {
             const int bank = currentBank_.load (std::memory_order_relaxed);
             const int program = currentProgram_.load (std::memory_order_relaxed);
-            if (Sample* sample = loader->getSample (bank, program, note, velocity))
-                voicePool_->start (sample, note, static_cast<float>(velocity) / 127.0f);
+            if (Sample* sample = loader->getSample (bank, program, uiNote.note, uiNote.velocity))
+                voicePool_->start (sample, uiNote.note, static_cast<float>(uiNote.velocity) / 127.0f);
         }
         else
         {
-            voicePool_->stop (note);
+            voicePool_->stop (uiNote.note);
         }
     }
 
@@ -752,15 +745,16 @@ void RomplerProcessor::handleAsyncUpdate()
 
 void RomplerProcessor::postNote (int note, bool on, int velocity)
 {
-    const std::lock_guard lock (noteQueueMutex_);
-
     // When the queue is full we drop the *new* event rather than the oldest.
     // Dropping the oldest strands a note-on without its matching note-off (or
     // vice versa): a lost note-on leaves the note silent, but a lost note-off
     // leaves it ringing forever. Both are dropped symmetrically here, so the
     // worst case is a momentarily missed keypress, never a stuck note.
-    if (noteQueue_.size() < maxQueuedNotes)
-        noteQueue_.push ({ note, on, velocity });
+    const UiNoteEvent event { juce::jlimit (0, 127, note),
+                              juce::jlimit (0, 127, velocity),
+                              on };
+    if (! noteQueue_.tryPush (event))
+        noteQueueOverflowed_.store (true, std::memory_order_relaxed);
 }
 
 void RomplerProcessor::postPitchWheel (float normalizedValue) noexcept
