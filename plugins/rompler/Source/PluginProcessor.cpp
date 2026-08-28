@@ -167,7 +167,20 @@ void RomplerProcessor::dispatchUiNote (const UiNoteEvent& event, SF2Loader& load
         const int bank = currentBank_.load (std::memory_order_relaxed);
         const int program = currentProgram_.load (std::memory_order_relaxed);
         if (Sample* sample = loader.getSample (bank, program, event.note, event.velocity))
+        {
             voicePool_->start (sample, event.note, static_cast<float> (event.velocity) / 127.0f);
+            // Capture bank token for this voice
+            const int activeBankSlot = activeBankSlot_.load (std::memory_order_relaxed);
+            const int voiceIndex = voicePool_->voiceIndexForNote (event.note);
+            if (Voice* voice = voicePool_->getVoiceAtIndex (voiceIndex))
+            {
+                BankToken token;
+                token.bankSlot = activeBankSlot;
+                token.generation = bankGeneration_[static_cast<std::size_t>(activeBankSlot)].load (std::memory_order_acquire);
+                token.bankId = bankFileHash_[static_cast<std::size_t>(activeBankSlot)];
+                voice->setBankToken (token);
+            }
+        }
     }
     else
     {
@@ -182,7 +195,20 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, SF2Loa
         const int bank = currentBank_.load (std::memory_order_relaxed);
         const int program = currentProgram_.load (std::memory_order_relaxed);
         if (Sample* sample = loader.getSample (bank, program, msg.getNoteNumber(), msg.getVelocity()))
+        {
             voicePool_->start (sample, msg.getNoteNumber(), static_cast<float> (msg.getVelocity()) / 127.0f);
+            // Capture bank token for this voice
+            const int activeBankSlot = activeBankSlot_.load (std::memory_order_relaxed);
+            const int voiceIndex = voicePool_->voiceIndexForNote (msg.getNoteNumber());
+            if (Voice* voice = voicePool_->getVoiceAtIndex (voiceIndex))
+            {
+                BankToken token;
+                token.bankSlot = activeBankSlot;
+                token.generation = bankGeneration_[static_cast<std::size_t>(activeBankSlot)].load (std::memory_order_acquire);
+                token.bankId = bankFileHash_[static_cast<std::size_t>(activeBankSlot)];
+                voice->setBankToken (token);
+            }
+        }
     }
     else if (msg.isNoteOff())
     {
@@ -444,6 +470,11 @@ void RomplerProcessor::loadSoundFont(const juce::File& file, int bankSlot)
     bankNames_[static_cast<std::size_t> (bankSlot)] = file.getFullPathName();
 
     // If this is the active slot, update currentBank/currentProgram and publish.
+    // Increment generation and store file hash for bank token
+    const auto fileHash = std::hash<std::string>{}(file.getFullPathName().toStdString());
+    bankFileHash_[static_cast<std::size_t>(bankSlot)] = fileHash;
+    bankGeneration_[static_cast<std::size_t>(bankSlot)].fetch_add(1, std::memory_order_release);
+
     if (bankSlot == activeBankSlot_.load (std::memory_order_relaxed))
     {
         const auto [bank, program] = newLoader->firstPresetProgram();

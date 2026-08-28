@@ -12,6 +12,25 @@
 
 namespace aod
 {
+/**
+    Lightweight bank-generation token passed by value to Voice.
+    Allows deferred cleanup of retired SoundFont instances without
+    holding reference-counted pointers in the audio thread.
+*/
+struct BankToken
+{
+    int bankSlot = 0;
+    std::uint32_t generation = 0;
+    std::uint64_t bankId = 0;
+    
+    [[nodiscard]] bool operator==(const BankToken& other) const noexcept
+    {
+        return bankSlot == other.bankSlot 
+            && generation == other.generation
+            && bankId == other.bankId;
+    }
+};
+
 
 struct Sample
 {
@@ -58,6 +77,10 @@ public:
     /** Monotonic sequence assigned by VoicePool on every fresh attack. */
     [[nodiscard]] std::uint64_t startSequence() const noexcept { return startSequence_; }
     void setStartSequence(std::uint64_t sequence) noexcept { startSequence_ = sequence; }
+    
+    /** Bank token at the time voice was started; used for deferred cleanup. */
+    [[nodiscard]] BankToken bankToken() const noexcept { return bankToken_; }
+    void setBankToken(const BankToken& token) noexcept { bankToken_ = token; }
 
     void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                 int curveId, int filterRouting, float filterOffsetCents,
@@ -72,6 +95,7 @@ private:
     int midiNote_ = -1;
     float envPhase_ = 0.0f;
     float envelopeLevel_ = 0.0f;
+    BankToken bankToken_;
     std::uint64_t startSequence_ = 0;
 
     // Per-voice vibrato LFO phase, in radians. Advances at a fixed musical
@@ -121,6 +145,14 @@ public:
     [[nodiscard]] int activeVoiceCount() const noexcept;
     [[nodiscard]] int voiceIndexForNote(int midiNote) const noexcept;
     [[nodiscard]] int preparedCapacity() const noexcept { return static_cast<int>(voices_.size()); }
+    
+    /** Provide direct access to a voice by index for setting bankToken; audio-thread only. */
+    [[nodiscard]] Voice* getVoiceAtIndex(int voiceIndex) noexcept
+    {
+        if (voiceIndex < 0 || voiceIndex >= static_cast<int>(voices_.size()))
+            return nullptr;
+        return &voices_[static_cast<std::size_t>(voiceIndex)];
+    }
 
     /** Caps the number of concurrently playing voices. Call from the audio thread. */
     void setPolyphony(int numVoices) noexcept;

@@ -304,6 +304,10 @@ private:
     std::atomic<SF2Loader*> activeLoader_ { nullptr };
     std::vector<std::unique_ptr<SF2Loader>> retiredLoaders_;
 
+    // Bank generation counters: incremented on each successful loadSoundFont()
+    std::array<std::atomic<std::uint32_t>, maxBanks> bankGeneration_ {};
+    std::array<std::uint64_t, maxBanks> bankFileHash_ {};
+
     std::unique_ptr<VoicePool> voicePool_;
     BusProcessor busProcessor_;
     DynamicsProcessor dynamicsProcessor_;

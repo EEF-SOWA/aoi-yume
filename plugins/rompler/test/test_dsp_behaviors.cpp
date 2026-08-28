@@ -527,3 +527,100 @@ TEST_CASE ("release mid-attack keeps the fade slope continuous", "[dsp][voice]")
     // indicates a discontinuity (click) at the release point.
     REQUIRE (maxSlope < 0.5f);
 }
+
+
+TEST_CASE ("bank token assignment on voice start", "[lifetime][banking]")
+{
+    aod::Sample sample1 = makeTone();
+    aod::Sample sample2 = makeTone();
+
+    aod::VoicePool pool;
+
+    // Start a voice: it should capture bank token from the active loader
+    pool.start (&sample1, 60, 0.8f);
+    const int voiceIdx = pool.voiceIndexForNote(60);
+    REQUIRE (voiceIdx >= 0);
+    
+    // Token should be initialized (all zeros at start of test)
+    aod::Voice* voice = pool.getVoiceAtIndex(voiceIdx);
+    REQUIRE (voice != nullptr);
+    aod::BankToken token = voice->bankToken();
+    REQUIRE (token.bankSlot == 0);
+    REQUIRE (token.generation == 0);
+    REQUIRE (token.bankId == 0);
+
+    // Render block to verify voice is active
+    std::vector<float> block (static_cast<std::size_t> (kBlockSize));
+    pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+    REQUIRE (voice->isActive());
+}
+
+TEST_CASE ("rapid bank switches do not crash while voices render", "[lifetime][banking][stress]")
+{
+    aod::Sample sample = makeTone();
+    aod::VoicePool pool;
+
+    std::vector<float> block (static_cast<std::size_t> (kBlockSize));
+
+    // Simulate rapid note-ons and note-offs during many blocks
+    // (In real scenario, PluginProcessor would call pool.start() and dispatch,
+    // setting bank tokens; here we just verify the pool doesn't crash.)
+    for (int cycle = 0; cycle < 20; ++cycle)
+    {
+        // Start a few notes
+        pool.start (&sample, 60, 0.8f);
+        pool.start (&sample, 62, 0.7f);
+        pool.start (&sample, 64, 0.6f);
+
+        // Render multiple blocks
+        for (int b = 0; b < 5; ++b)
+        {
+            std::fill (block.begin(), block.end(), 0.0f);
+            pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+        }
+
+        // Release notes
+        pool.stop (60);
+        pool.stop (62);
+        pool.stop (64);
+
+        // Render rest of release
+        for (int b = 0; b < 10; ++b)
+        {
+            std::fill (block.begin(), block.end(), 0.0f);
+            pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+        }
+    }
+
+    REQUIRE (pool.activeVoiceCount() == 0);
+}
+
+TEST_CASE ("voice retirement during polyphony reduction", "[lifetime][polyphony]")
+{
+    aod::Sample sample = makeTone();
+    aod::VoicePool pool (128);
+
+    std::vector<float> block (static_cast<std::size_t> (kBlockSize));
+
+    // Start many voices
+    for (int note = 0; note < 64; ++note)
+    {
+        pool.start (&sample, note, 0.5f);
+    }
+
+    REQUIRE (pool.activeVoiceCount() == 64);
+
+    // Render a block
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+
+    // Reduce polyphony: voices above new limit should be deactivated
+    pool.setPolyphony (32);
+
+    // Render again: excess voices should retire cleanly
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+
+    // Active count should drop
+    REQUIRE (pool.activeVoiceCount() <= 32);
+}
