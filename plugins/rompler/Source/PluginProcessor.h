@@ -136,6 +136,12 @@ public:
     */
     void postNote (int note, bool on, int velocity = 100);
 
+    /**
+        Returns and clears whether a UI-note queue overflow was recovered on
+        the audio thread. Call from the message thread to show non-modal UI.
+    */
+    [[nodiscard]] bool consumeUiNoteQueueOverflow() noexcept;
+
     // ------------------------------------------------------------------
     // MIDI performance controls (pitch wheel, mod wheel / vibrato, sustain,
     // legato). Host MIDI updates these directly from the audio thread; the
@@ -222,6 +228,7 @@ private:
     // the host is not running we drop rather than grow unbounded.
     SpscQueue<UiNoteEvent, maxQueuedNotes + 1> noteQueue_;
     std::atomic<bool> noteQueueOverflowed_ { false };
+    std::atomic<bool> uiNoteQueueOverflowDiagnostic_ { false };
 
     // Shared MIDI-performance state (see the postXxx()/getXxx() block above).
     // Written by processBlock() from host MIDI, and by the UI wheel widgets

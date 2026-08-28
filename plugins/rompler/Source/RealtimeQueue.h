@@ -50,8 +50,10 @@ private:
     }
 
     std::array<T, N> buffer_ {};
-    alignas (64) std::atomic<std::size_t> writeIndex_ { 0 };
-    alignas (64) std::atomic<std::size_t> readIndex_ { 0 };
+    // Apple Silicon uses 128-byte cache lines.  Keeping each producer/consumer
+    // index on a separate line avoids false sharing in the audio/UI handoff.
+    alignas (128) std::atomic<std::size_t> writeIndex_ { 0 };
+    alignas (128) std::atomic<std::size_t> readIndex_ { 0 };
 };
 
 } // namespace aod

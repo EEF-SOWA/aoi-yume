@@ -95,28 +95,45 @@ void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     SF2Loader* loader = activeLoader_.load (std::memory_order_acquire);
-    if (!voicePool_ || loader == nullptr)
+    if (!voicePool_)
         return;
 
-    float* outL = buffer.getWritePointer(0);
-    const int numSamples = buffer.getNumSamples();
-
-    // Drain UI / computer-keyboard note events first (message thread).
+    // A full queue may have lost a note-off. Drain only one queue capacity per
+    // block so an active producer cannot extend audio-thread work indefinitely,
+    // then force all voices into release as a bounded state resynchronisation.
+    const bool queueOverflowed = noteQueueOverflowed_.exchange (false, std::memory_order_acq_rel);
     UiNoteEvent uiNote {};
-    while (noteQueue_.tryPop (uiNote))
+    for (std::size_t drained = 0;
+         drained < maxQueuedNotes && noteQueue_.tryPop (uiNote);
+         ++drained)
     {
         if (uiNote.noteOn)
         {
             const int bank = currentBank_.load (std::memory_order_relaxed);
             const int program = currentProgram_.load (std::memory_order_relaxed);
-            if (Sample* sample = loader->getSample (bank, program, uiNote.note, uiNote.velocity))
-                voicePool_->start (sample, uiNote.note, static_cast<float>(uiNote.velocity) / 127.0f);
+            if (loader != nullptr)
+            {
+                if (Sample* sample = loader->getSample (bank, program, uiNote.note, uiNote.velocity))
+                    voicePool_->start (sample, uiNote.note, static_cast<float>(uiNote.velocity) / 127.0f);
+            }
         }
         else
         {
             voicePool_->stop (uiNote.note);
         }
     }
+
+    if (queueOverflowed)
+    {
+        voicePool_->stopAll();
+        uiNoteQueueOverflowDiagnostic_.store (true, std::memory_order_release);
+    }
+
+    if (loader == nullptr)
+        return;
+
+    float* outL = buffer.getWritePointer(0);
+    const int numSamples = buffer.getNumSamples();
 
     for (const auto event : midiMessages)
     {
@@ -745,16 +762,19 @@ void RomplerProcessor::handleAsyncUpdate()
 
 void RomplerProcessor::postNote (int note, bool on, int velocity)
 {
-    // When the queue is full we drop the *new* event rather than the oldest.
-    // Dropping the oldest strands a note-on without its matching note-off (or
-    // vice versa): a lost note-on leaves the note silent, but a lost note-off
-    // leaves it ringing forever. Both are dropped symmetrically here, so the
-    // worst case is a momentarily missed keypress, never a stuck note.
+    // When the queue is full the new event is dropped and processBlock() forces
+    // an all-notes-off recovery at the next block boundary. This prevents a
+    // lost note-off from leaving a voice stuck indefinitely.
     const UiNoteEvent event { juce::jlimit (0, 127, note),
                               juce::jlimit (0, 127, velocity),
                               on };
     if (! noteQueue_.tryPush (event))
         noteQueueOverflowed_.store (true, std::memory_order_relaxed);
+}
+
+bool RomplerProcessor::consumeUiNoteQueueOverflow() noexcept
+{
+    return uiNoteQueueOverflowDiagnostic_.exchange (false, std::memory_order_acq_rel);
 }
 
 void RomplerProcessor::postPitchWheel (float normalizedValue) noexcept

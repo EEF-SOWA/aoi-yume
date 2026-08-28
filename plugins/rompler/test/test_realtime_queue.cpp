@@ -44,3 +44,21 @@ TEST_CASE ("SPSC queue reserves one slot to signal full", "[rt][queue]")
     REQUIRE (value == 2);
     REQUIRE_FALSE (queue.tryPop (value));
 }
+
+TEST_CASE ("SPSC queue reuses slots after wraparound", "[rt][queue]")
+{
+    aod::SpscQueue<int, 3> queue;
+    int value = 0;
+
+    REQUIRE (queue.tryPush (1));
+    REQUIRE (queue.tryPush (2));
+    REQUIRE (queue.tryPop (value));
+    REQUIRE (value == 1);
+    REQUIRE (queue.tryPush (3));
+    REQUIRE (queue.tryPop (value));
+    REQUIRE (value == 2);
+    REQUIRE (queue.tryPop (value));
+    REQUIRE (value == 3);
+}
+
+static_assert (alignof (aod::SpscQueue<int, 3>) >= 128);

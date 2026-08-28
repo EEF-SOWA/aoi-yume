@@ -160,6 +160,46 @@ TEST_CASE ("all notes off controller releases active voices", "[plugin][midi]")
     processor.releaseResources();
 }
 
+TEST_CASE ("UI note queue overflow releases queued notes and reports once", "[plugin][rt]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    aod::RomplerProcessor processor;
+    processor.setPlayConfigDetails (0, 2, kSampleRate, kBlockSize);
+    processor.prepareToPlay (kSampleRate, kBlockSize);
+
+    aod::SF2Loader loader (static_cast<int> (kSampleRate));
+    REQUIRE (loader.loadFile (testSf2File()));
+    const auto [bank, program] = loader.firstPresetProgram();
+    int soundingKey = -1;
+    for (int key = 0; key < 128 && soundingKey < 0; ++key)
+        if (loader.getSample (bank, program, key, 100) != nullptr)
+            soundingKey = key;
+    REQUIRE (soundingKey >= 0);
+
+    processor.loadSoundFont (testSf2File());
+    processor.selectPreset (bank, program);
+    auto* release = processor.getValueTreeState().getParameter (aod::ParamIDs::envRelease);
+    REQUIRE (release != nullptr);
+    release->setValueNotifyingHost (0.0f);
+
+    // 256 events fit; the following note-off must overflow. The processor
+    // must fail safe rather than leave the queued note-on sounding forever.
+    for (int event = 0; event < 256; ++event)
+        processor.postNote (soundingKey, true, 100);
+    processor.postNote (soundingKey, false, 0);
+
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    processor.processBlock (buffer, midi);
+
+    REQUIRE (processor.consumeUiNoteQueueOverflow());
+    REQUIRE_FALSE (processor.consumeUiNoteQueueOverflow());
+    REQUIRE (buffer.getMagnitude (0, buffer.getNumSamples()) <= 1.0e-6f);
+    processor.releaseResources();
+}
+
 TEST_CASE ("the processor declares an instrument bus layout", "[plugin][smoke]")
 {
     aod::RomplerProcessor processor;
