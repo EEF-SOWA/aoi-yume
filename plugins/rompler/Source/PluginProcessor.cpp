@@ -26,6 +26,10 @@ RomplerProcessor::RomplerProcessor()
 RomplerProcessor::~RomplerProcessor()
 {
     stopTimer();
+    // Drain all remaining retired loaders to prevent dangling SF2Loader
+    // instances. releaseResources() has already moved all active loaders
+    // to retiredLoaders_, so this completes the final cleanup.
+    drainRetiredLoaders();
 }
 
 void RomplerProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock)
@@ -65,6 +69,10 @@ void RomplerProcessor::releaseResources()
     bundledFontLoaded_ = false;
     voicePool_.reset();
     dynamicsProcessor_.reset();
+    
+    // Drain all retired loaders now that the audio thread is stopped.
+    // This ensures no dangling SF2Loader instances remain.
+    drainRetiredLoaders();
 }
 
 bool RomplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
