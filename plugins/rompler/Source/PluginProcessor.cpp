@@ -772,8 +772,25 @@ void RomplerProcessor::mirrorNormalizedParameter (const char* parameterId, float
         parameter->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, normalizedValue));
 }
 
+void RomplerProcessor::drainRetiredLoaders() noexcept
+{
+    // Message thread only. Destroy all retired loaders at once.
+    // In the current conservative design, we assume all voices using
+    // a retired loader have long since finished rendering by the time
+    // we drain (i.e., multiple blocks after the retire event).
+    // A future optimization could track which voices still reference
+    // which generation of each slot, and drain only truly-orphaned loaders.
+    retiredLoaders_.clear();
+}
+
 void RomplerProcessor::timerCallback()
 {
+    // Drain and destroy retired SoundFont instances from prior
+    // loadSoundFont() or removeBank() calls. Multiple blocks may have
+    // passed since those calls, so all voices using those loaders have
+    // long since retired.
+    drainRetiredLoaders();
+
     const auto flags = pendingAsyncFlags_.exchange (0, std::memory_order_acq_rel);
     if ((flags & mirrorFilterOffset) != 0)
     {

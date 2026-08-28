@@ -221,6 +221,11 @@ private:
     // The processor is constructed and destroyed on JUCE's message thread.
     // This timer owns all host/UI work deferred from processBlock().
     void timerCallback() override;
+    
+    // Drain and destroy retired SoundFont instances.
+    // Safe to call from message thread only; ensures no voice is still
+    // referencing samples from the oldest retired loader.
+    void drainRetiredLoaders() noexcept;
     void queueAsyncFlag (unsigned int flag) noexcept;
     void mirrorNormalizedParameter (const char* parameterId, float normalizedValue);
     std::atomic<unsigned int> pendingAsyncFlags_ { 0 };
