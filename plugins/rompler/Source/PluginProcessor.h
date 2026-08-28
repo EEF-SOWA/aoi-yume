@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
+#include <cstdint>
 #include <tuple>
 #include <functional>
 
@@ -24,11 +25,11 @@ enum class PresetApplyStatus
     soundFontLoadFailed
 };
 
-class RomplerProcessor final : public juce::AudioProcessor, private juce::AsyncUpdater
+class RomplerProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
     RomplerProcessor();
-    ~RomplerProcessor() override = default;
+    ~RomplerProcessor() override;
 
     void prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock) override;
     void releaseResources() override;
@@ -69,6 +70,8 @@ public:
     {
         return pendingLatencySamples_.load (std::memory_order_relaxed);
     }
+    /** Test-only: synchronously drain the message-thread timer mailbox. */
+    void drainDeferredWorkForTesting() { timerCallback(); }
 
     /** Capture the audible preset state; engine budget parameters are excluded. */
     [[nodiscard]] PresetDocument capturePreset() const;
@@ -207,13 +210,24 @@ private:
         quickSlot = 1u << 3
     };
 
-    void handleAsyncUpdate() override;
+    // The processor is constructed and destroyed on JUCE's message thread.
+    // This timer owns all host/UI work deferred from processBlock().
+    void timerCallback() override;
     void queueAsyncFlag (unsigned int flag) noexcept;
     void mirrorNormalizedParameter (const char* parameterId, float normalizedValue);
     std::atomic<unsigned int> pendingAsyncFlags_ { 0 };
     std::atomic<int> pendingQuickSlot_ { 0 };
     std::atomic<float> pendingFilterOffsetNormalized_ { 0.5f };
     std::atomic<float> pendingBusCutoffNormalized_ { 1.0f };
+    // A CC owns the realtime value until this exact generation is acknowledged
+    // by timerCallback(). The observed APVTS value lets the message thread
+    // suppress an obsolete CC write after newer host automation.
+    std::atomic<float> pendingFilterOffsetObservedNormalized_ { 0.5f };
+    std::atomic<float> pendingBusCutoffObservedNormalized_ { 1.0f };
+    std::atomic<std::uint64_t> filterOffsetCcGeneration_ { 0 };
+    std::atomic<std::uint64_t> filterOffsetMirroredGeneration_ { 0 };
+    std::atomic<std::uint64_t> busCutoffCcGeneration_ { 0 };
+    std::atomic<std::uint64_t> busCutoffMirroredGeneration_ { 0 };
     std::atomic<int> pendingLatencySamples_ { -1 };
     /** Cap on buffered message-thread note events; see postNote(). */
     static constexpr std::size_t maxQueuedNotes = 256;

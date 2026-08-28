@@ -111,6 +111,13 @@ float magnitude (const juce::AudioBuffer<float>& buffer, int start, int count)
 {
     return buffer.getMagnitude (0, start, count);
 }
+
+void pumpMessageLoop (aod::RomplerProcessor& processor)
+{
+    // The headless test runner has no native JUCE event loop. This invokes
+    // the same timer callback synchronously on its message/test thread.
+    processor.drainDeferredWorkForTesting();
+}
 } // namespace
 
 TEST_CASE ("host note-on starts rendering at its MIDI sample offset", "[rt][midi]")
@@ -219,6 +226,64 @@ TEST_CASE ("CC filter controls update DSP before their host mirrors", "[rt][hand
     REQUIRE (filterOffset->getValue() == Catch::Approx (previousFilterOffset));
     REQUIRE (busCutoff->getValue() == Catch::Approx (previousBusCutoff));
 
+    pumpMessageLoop (fixture.processor);
+
+    REQUIRE (filterOffset->getValue() == Catch::Approx (1.0f));
+    REQUIRE (busCutoff->getValue() == Catch::Approx (0.0f));
+
+}
+
+TEST_CASE ("rapid CC filter updates mirror only the latest value", "[rt][handoff]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    auto* filterOffset = fixture.processor.getValueTreeState().getParameter (aod::ParamIDs::voiceFilterOffset);
+    REQUIRE (filterOffset != nullptr);
+
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, 71, 16), 0);
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, 71, 112), 1);
+    fixture.processor.processBlock (buffer, midi);
+
+    REQUIRE (fixture.processor.getRealtimeFilterOffsetForTesting()
+             == Catch::Approx (filterOffset->convertFrom0to1 (112.0f / 127.0f)));
+    REQUIRE (filterOffset->getValue() != Catch::Approx (112.0f / 127.0f));
+
+    pumpMessageLoop (fixture.processor);
+
+    const auto expectedNormalized = filterOffset->convertTo0to1 (
+        filterOffset->convertFrom0to1 (112.0f / 127.0f));
+    REQUIRE (filterOffset->getValue() == Catch::Approx (expectedNormalized));
+}
+
+TEST_CASE ("newer host automation suppresses a stale CC host mirror", "[rt][handoff]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    auto* filterOffset = fixture.processor.getValueTreeState().getParameter (aod::ParamIDs::voiceFilterOffset);
+    REQUIRE (filterOffset != nullptr);
+
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::controllerEvent (1, 71, 127), 0);
+    fixture.processor.processBlock (buffer, midi);
+    REQUIRE (fixture.processor.getRealtimeFilterOffsetForTesting() == Catch::Approx (4800.0f));
+
+    // Host automation after the CC is newer than its captured APVTS value,
+    // so the deferred CC notification must not overwrite it.
+    filterOffset->setValueNotifyingHost (0.25f);
+    pumpMessageLoop (fixture.processor);
+
+    REQUIRE (filterOffset->getValue() == Catch::Approx (0.25f));
+    midi.clear();
+    fixture.processor.processBlock (buffer, midi);
+    REQUIRE (fixture.processor.getRealtimeFilterOffsetForTesting()
+             == Catch::Approx (filterOffset->convertFrom0to1 (0.25f)));
 }
 
 TEST_CASE ("oversampling latency waits for the async host update", "[rt][handoff]")
@@ -236,4 +301,9 @@ TEST_CASE ("oversampling latency waits for the async host update", "[rt][handoff
 
     REQUIRE (fixture.processor.getPendingLatencyForTesting() >= 0);
     REQUIRE (fixture.processor.getLatencySamples() == latencyBeforeBlock);
+
+    pumpMessageLoop (fixture.processor);
+
+    REQUIRE (fixture.processor.getPendingLatencyForTesting() < 0);
+    REQUIRE (fixture.processor.getLatencySamples() != latencyBeforeBlock);
 }
