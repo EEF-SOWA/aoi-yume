@@ -34,6 +34,14 @@ class Voice
 {
 public:
     void start(const Sample* sample, int midiNote, float velocity) noexcept;
+    /**
+        Legato retarget: changes the sounding note/pitch of an already-active
+        voice without resetting the envelope, phase or loop state. Used when
+        CC65 (legato) is held and a new key is pressed while another is still
+        down, so the pitch glides on the same voice instead of a fresh attack.
+        No-op if the voice is not currently active.
+    */
+    void retarget(const Sample* sample, int midiNote) noexcept;
     /** Begins the release phase; the voice deactivates once the ADSR fades to zero. */
     void stop() noexcept;
     [[nodiscard]] bool isActive() const noexcept { return active_; }
@@ -46,7 +54,8 @@ public:
 
     void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                 int curveId, int filterRouting, float filterOffsetCents,
-                float attackMs, float decayMs, float sustainLevel, float releaseMs) noexcept;
+                float attackMs, float decayMs, float sustainLevel, float releaseMs,
+                float pitchBendSemitones, float vibratoDepthCents) noexcept;
 
 private:
     const Sample* sample_ = nullptr;
@@ -55,6 +64,11 @@ private:
     bool active_ = false;
     int midiNote_ = -1;
     float envPhase_ = 0.0f;
+
+    // Per-voice vibrato LFO phase, in radians. Advances at a fixed musical
+    // rate (see kVibratoRateHz in Sampler.cpp) independent of pitch bend;
+    // reset on start() so every fresh attack begins at a consistent phase.
+    double vibratoPhase_ = 0.0;
 
     x10::dsp::Adsr adsr_;
     // Bit-pattern hash of the last pushed envelope parameter block; see render()
@@ -70,8 +84,13 @@ private:
 
     // Playback rate in source frames per output sample. 1.0 plays the sample at
     // its recorded pitch; a higher MIDI note advances faster, a lower one
-    // slower. Computed once at start() from the note, rootKey and tunings.
+    // slower. Computed once at start()/retarget() from the note, rootKey and
+    // tunings. Pitch bend and vibrato are applied as an additional per-sample
+    // multiplier inside render(), never baked into this cached rate, so a
+    // live wheel/CC1 change takes effect immediately without a fresh attack.
     double playRate_ = 1.0;
+
+    [[nodiscard]] double computePlayRate(const Sample* sample, int midiNote) const noexcept;
 
     x10::dsp::TptSvf filter_;
     bool filterNeedsPrepare_ = true;
@@ -92,14 +111,43 @@ public:
     void stop(int midiNote) noexcept;
     void stopAll() noexcept;
 
+    /**
+        CC64 sustain pedal state. While held, note-offs are deferred (the
+        voice keeps sounding) instead of releasing immediately; releasing the
+        pedal flushes every deferred note-off. Call from the audio thread only.
+    */
+    void setSustainHeld(bool held) noexcept;
+
+    /**
+        CC65 legato state. While enabled and at least one key is already held,
+        a new note-on retargets the currently sounding lead voice instead of
+        triggering a fresh envelope. Call from the audio thread only.
+    */
+    void setLegatoEnabled(bool enabled) noexcept;
+
     void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                 int curveId, int filterRouting, float filterOffsetCents,
-                float attackMs, float decayMs, float sustainLevel, float releaseMs) noexcept;
+                float attackMs, float decayMs, float sustainLevel, float releaseMs,
+                float pitchBendSemitones, float vibratoDepthCents) noexcept;
 
 private:
     std::vector<Voice> voices_;
     std::array<int, 128> noteToVoice_ {};
     int polyphony_ = static_cast<int>(voices_.size());
+
+    bool sustainHeld_ = false;
+    bool legatoEnabled_ = false;
+    // Keys currently physically held down (independent of sustain pedal),
+    // used to decide whether a legato retarget is possible.
+    std::array<bool, 128> keyHeld_ {};
+    int heldKeyCount_ = 0;
+    // Notes whose note-off was deferred because the sustain pedal was held.
+    std::array<bool, 128> pendingRelease_ {};
+    // Index of the most recently triggered/retargeted voice, used as the
+    // legato "lead voice" target for the next retarget.
+    int leadVoiceIndex_ = -1;
+
+    void releaseNote(int midiNote) noexcept;
 
     [[nodiscard]] Voice* findFreeVoice() noexcept;
 };

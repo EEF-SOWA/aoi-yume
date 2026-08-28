@@ -6,6 +6,22 @@
 namespace aod
 {
 
+namespace
+{
+    // Fixed musical vibrato rate applied by CC1 (mod wheel). Not tempo-synced
+    // or user-configurable per the spec; a gentle ~5.5 Hz reads as natural
+    // vocal/string-style vibrato without sounding like a tremolo effect.
+    constexpr float kVibratoRateHz = 5.5f;
+}
+
+double Voice::computePlayRate(const Sample* sample, int midiNote) const noexcept
+{
+    const double semitones = static_cast<double> (midiNote - sample->rootKey)
+        * static_cast<double> (sample->scaleTuningCentsPerKey) / 100.0
+        + static_cast<double> (sample->tuneCents) / 100.0;
+    return std::pow (2.0, semitones / 12.0);
+}
+
 void Voice::start(const Sample* sample, int midiNote, float velocity) noexcept
 {
     sample_ = sample;
@@ -13,6 +29,7 @@ void Voice::start(const Sample* sample, int midiNote, float velocity) noexcept
     midiNote_ = midiNote;
     phase_ = 0.0;
     envPhase_ = 0.0f;
+    vibratoPhase_ = 0.0;
     active_ = true;
     filterNeedsPrepare_ = true;
 
@@ -28,12 +45,23 @@ void Voice::start(const Sample* sample, int midiNote, float velocity) noexcept
     // rootKey must advance N semitones faster (pitch ratio 2^(N/12)); the
     // region's per-key scale (usually 100 cents/key) and constant tune offset
     // are folded in so a scale of 0 pins every note to the root pitch.
-    const double semitones = static_cast<double> (midiNote - sample->rootKey)
-        * static_cast<double> (sample->scaleTuningCentsPerKey) / 100.0
-        + static_cast<double> (sample->tuneCents) / 100.0;
-    playRate_ = std::pow (2.0, semitones / 12.0);
+    playRate_ = computePlayRate (sample, midiNote);
 
     adsr_.noteOn();
+}
+
+void Voice::retarget(const Sample* sample, int midiNote) noexcept
+{
+    if (!active_)
+        return;
+
+    // Legato retarget: change pitch/sample reference in place. Deliberately
+    // does not touch phase_, envPhase_, vibratoPhase_, loop state or the ADSR
+    // stage, so the note glides on the currently running envelope instead of
+    // retriggering a fresh attack.
+    sample_ = sample;
+    midiNote_ = midiNote;
+    playRate_ = computePlayRate (sample, midiNote);
 }
 
 void Voice::stop() noexcept
@@ -50,7 +78,8 @@ bool Voice::isReleasing() const noexcept
 
 void Voice::render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                     int curveId, int filterRouting, float filterOffsetCents,
-                    float attackMs, float decayMs, float sustainLevel, float releaseMs) noexcept
+                    float attackMs, float decayMs, float sustainLevel, float releaseMs,
+                    float pitchBendSemitones, float vibratoDepthCents) noexcept
 {
     if (!active_ || sample_ == nullptr || sample_->data.empty())
         return;
@@ -112,6 +141,11 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
     const auto loopStart = static_cast<std::int64_t>(loopStart_);
     const auto loopEnd = static_cast<std::int64_t>(loopEnd_);
 
+    // Vibrato LFO angular increment per sample at the fixed musical rate.
+    const double vibratoIncrement =
+        2.0 * juce::MathConstants<double>::pi * static_cast<double> (kVibratoRateHz)
+        / static_cast<double> (hostSampleRate);
+
     for (int i = 0; i < numSamples; ++i)
     {
         const float env = adsr_.tick();
@@ -120,6 +154,17 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
             active_ = false;
             break;
         }
+
+        // Pitch bend and vibrato are combined as an additional semitone
+        // offset applied per sample, on top of the cached playRate_. This
+        // keeps a live wheel/CC1 change instantaneous without recomputing or
+        // resetting the cached rate (which would otherwise jump the read
+        // phase).
+        const float vibratoSemitones =
+            (vibratoDepthCents * static_cast<float> (std::sin (vibratoPhase_))) / 100.0f;
+        const double pitchRatio = std::pow (2.0,
+            (static_cast<double> (pitchBendSemitones) + static_cast<double> (vibratoSemitones)) / 12.0);
+        const double effectiveRate = playRate_ * pitchRatio;
 
         if (!looping)
         {
@@ -168,7 +213,10 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
 
         output[i] += sample;
 
-        phase_ += playRate_;
+        phase_ += effectiveRate;
+        vibratoPhase_ += vibratoIncrement;
+        if (vibratoPhase_ >= 2.0 * juce::MathConstants<double>::pi)
+            vibratoPhase_ -= 2.0 * juce::MathConstants<double>::pi;
 
         // Wrap the loop: once the read position passes loopEnd_, continue from
         // loopStart_ keeping the fractional part, so the interpolation phase is
@@ -185,10 +233,66 @@ void VoicePool::setPolyphony(int numVoices) noexcept
     polyphony_ = juce::jlimit (1, static_cast<int>(voices_.size()), numVoices);
 }
 
+void VoicePool::setSustainHeld(bool held) noexcept
+{
+    if (sustainHeld_ == held)
+        return;
+    sustainHeld_ = held;
+
+    if (!sustainHeld_)
+    {
+        // Pedal released: flush every note whose note-off was deferred while
+        // it was held.
+        for (int note = 0; note < 128; ++note)
+        {
+            if (pendingRelease_[static_cast<std::size_t>(note)])
+            {
+                pendingRelease_[static_cast<std::size_t>(note)] = false;
+                releaseNote (note);
+            }
+        }
+    }
+}
+
+void VoicePool::setLegatoEnabled(bool enabled) noexcept
+{
+    legatoEnabled_ = enabled;
+}
+
 void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexcept
 {
     if (midiNote < 0 || midiNote >= 128)
         return;
+
+    // A note-on always clears any pending deferred release for that same
+    // note number: if it was released and re-pressed while the pedal was
+    // still held, the pedal's earlier note-off must not later steal the
+    // fresh attack out from under the new press.
+    pendingRelease_[static_cast<std::size_t>(midiNote)] = false;
+
+    const bool alreadyHeld = keyHeld_[static_cast<std::size_t>(midiNote)];
+    if (!alreadyHeld)
+    {
+        keyHeld_[static_cast<std::size_t>(midiNote)] = true;
+        ++heldKeyCount_;
+    }
+
+    // Legato: with the mode on and at least one other key already held
+    // (i.e. this is not the first note of a new phrase) retarget the current
+    // lead voice in place instead of triggering a fresh envelope, so the
+    // pitch glides on the same voice.
+    if (legatoEnabled_ && !alreadyHeld && heldKeyCount_ > 1
+        && leadVoiceIndex_ >= 0 && static_cast<std::size_t>(leadVoiceIndex_) < voices_.size()
+        && voices_[static_cast<std::size_t>(leadVoiceIndex_)].isActive())
+    {
+        Voice& lead = voices_[static_cast<std::size_t>(leadVoiceIndex_)];
+        const int previousNote = lead.note();
+        lead.retarget (sample, midiNote);
+        if (previousNote >= 0 && previousNote < 128 && previousNote != midiNote)
+            noteToVoice_[static_cast<std::size_t>(previousNote)] = -1;
+        noteToVoice_[static_cast<std::size_t>(midiNote)] = leadVoiceIndex_;
+        return;
+    }
 
     // Retrigger: if this note already owns a voice, reset it in place instead
     // of allocating a fresh slot. Without this, mashing one key consumes a new
@@ -199,6 +303,7 @@ void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexce
         && voices_[static_cast<std::size_t>(existing)].isActive())
     {
         voices_[static_cast<std::size_t>(existing)].start (sample, midiNote, velocity);
+        leadVoiceIndex_ = existing;
         return;
     }
 
@@ -209,9 +314,37 @@ void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexce
     voice->start (sample, midiNote, velocity);
     noteToVoice_[static_cast<std::size_t>(midiNote)] =
         static_cast<int>(voice - voices_.data());
+    leadVoiceIndex_ = static_cast<int>(voice - voices_.data());
 }
 
 void VoicePool::stop(int midiNote) noexcept
+{
+    if (midiNote < 0 || midiNote >= 128)
+        return;
+
+    if (midiNote >= 0 && midiNote < 128)
+    {
+        if (keyHeld_[static_cast<std::size_t>(midiNote)])
+        {
+            keyHeld_[static_cast<std::size_t>(midiNote)] = false;
+            if (heldKeyCount_ > 0)
+                --heldKeyCount_;
+        }
+    }
+
+    if (sustainHeld_)
+    {
+        // Defer the actual release until the pedal comes up; the voice keeps
+        // sounding (and, per spec, remains eligible for the note's own
+        // eventual release, not a hard cut).
+        pendingRelease_[static_cast<std::size_t>(midiNote)] = true;
+        return;
+    }
+
+    releaseNote (midiNote);
+}
+
+void VoicePool::releaseNote(int midiNote) noexcept
 {
     if (midiNote < 0 || midiNote >= 128)
         return;
@@ -229,6 +362,10 @@ void VoicePool::stopAll() noexcept
 {
     for (auto& voice : voices_)
         voice.stop();
+    keyHeld_.fill (false);
+    heldKeyCount_ = 0;
+    pendingRelease_.fill (false);
+    leadVoiceIndex_ = -1;
 }
 
 Voice* VoicePool::findFreeVoice() noexcept
@@ -261,7 +398,8 @@ Voice* VoicePool::findFreeVoice() noexcept
 
 void VoicePool::render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                         int curveId, int filterRouting, float filterOffsetCents,
-                        float attackMs, float decayMs, float sustainLevel, float releaseMs) noexcept
+                        float attackMs, float decayMs, float sustainLevel, float releaseMs,
+                        float pitchBendSemitones, float vibratoDepthCents) noexcept
 {
     std::fill(output, output + numSamples, 0.0f);
 
@@ -270,7 +408,8 @@ void VoicePool::render(float* output, int numSamples, int hostSampleRate, float 
         if (voices_[i].isActive())
             voices_[i].render(output, numSamples, hostSampleRate, driveDb, velToDriveDb,
                               curveId, filterRouting, filterOffsetCents,
-                              attackMs, decayMs, sustainLevel, releaseMs);
+                              attackMs, decayMs, sustainLevel, releaseMs,
+                              pitchBendSemitones, vibratoDepthCents);
 }
 
 } // namespace aod

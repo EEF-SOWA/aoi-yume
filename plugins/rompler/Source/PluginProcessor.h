@@ -5,17 +5,27 @@
 #include <queue>
 #include <mutex>
 #include <tuple>
+#include <functional>
 
 #include "Parameters.h"
 #include "Sampler.h"
 #include "SF2Loader.h"
 #include "BusProcessor.h"
+#include "DynamicsProcessor.h"
 #include "FxProcessor.h"
+#include "PresetModel.h"
 
 namespace aod
 {
 
-class RomplerProcessor final : public juce::AudioProcessor
+enum class PresetApplyStatus
+{
+    applied,
+    soundFontMissing,
+    soundFontLoadFailed
+};
+
+class RomplerProcessor final : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
     RomplerProcessor();
@@ -47,8 +57,24 @@ public:
 
     [[nodiscard]] juce::AudioProcessorValueTreeState& getValueTreeState() noexcept { return apvts_; }
 
+    /** Capture the audible preset state; engine budget parameters are excluded. */
+    [[nodiscard]] PresetDocument capturePreset() const;
+
+    /** Apply a preset on the message thread in SoundFont -> bank -> program -> parameters order. */
+    enum class ApplyStatus { ok, soundFontMissing, soundFontLoadFailed };
+    [[nodiscard]] ApplyStatus applyPreset (const PresetDocument& document, const juce::File& resolvedSoundFont);
+    [[nodiscard]] ApplyStatus applyPreset (const PresetDocument& document);
+    void requestQuickSlot (int slot) noexcept;
+    std::function<void (int)> onQuickSlotRequested;
+
     /** Peak magnitude of the most recently rendered block, for the UI meter. */
     [[nodiscard]] float getLastPeak() const noexcept { return lastPeak_.load (std::memory_order_relaxed); }
+
+    /** Linked compressor gain reduction in positive dB, for the UI GR meter. */
+    [[nodiscard]] float getLastCompressionReductionDb() const noexcept
+    {
+        return dynamicsProcessor_.getLastGainReductionDb();
+    }
 
     /**
         Loads a SoundFont from disk and, on success, selects its first preset.
@@ -73,6 +99,7 @@ public:
     [[nodiscard]] int getActiveBankSlot() const noexcept { return activeBankSlot_.load (std::memory_order_relaxed); }
     [[nodiscard]] bool isBankLoaded (int bankSlot) const noexcept;
     [[nodiscard]] const juce::String& getBankName (int bankSlot) const noexcept { return bankNames_[static_cast<std::size_t> (bankSlot)]; }
+    [[nodiscard]] const juce::String& getBankPath (int bankSlot) const noexcept { return bankNames_[static_cast<std::size_t> (bankSlot)]; }
 
     /**
         Loads the SoundFont bundled inside the plugin bundle's Contents/Resources
@@ -110,10 +137,58 @@ public:
     */
     void postNote (int note, bool on, int velocity = 100);
 
+    // ------------------------------------------------------------------
+    // MIDI performance controls (pitch wheel, mod wheel / vibrato, sustain,
+    // legato). Host MIDI updates these directly from the audio thread; the
+    // UI wheel widgets call the "post" setters from the message thread so
+    // dragging them behaves identically to a live MIDI controller. Both
+    // paths write the same lock-free atomics that processBlock() reads, so
+    // there is exactly one source of truth for the DSP either way.
+    // ------------------------------------------------------------------
+
+    /** UI pitch-wheel drag: value in [-1, 1], springs back to 0 on release. */
+    void postPitchWheel (float normalizedValue) noexcept;
+    /** UI mod-wheel drag: value in [0, 1], holds its position. */
+    void postModWheel (float normalizedValue) noexcept;
+
+    /** Current pitch bend, normalized to [-1, 1], for the UI wheel display. */
+    [[nodiscard]] float getPitchWheelNormalized() const noexcept
+    {
+        return pitchBendSemitones_.load (std::memory_order_relaxed) / kPitchBendRangeSemitones;
+    }
+    /** Current mod wheel / vibrato depth, normalized to [0, 1], for the UI display. */
+    [[nodiscard]] float getModWheelNormalized() const noexcept
+    {
+        return modWheelValue_.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool isSustainHeld() const noexcept
+    {
+        return sustainHeld_.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] bool isLegatoEnabled() const noexcept
+    {
+        return legatoEnabled_.load (std::memory_order_relaxed);
+    }
+
+    /**
+        Directory bundled inside the plugin's own package that holds the
+        packaged SoundFonts (Contents/Resources/SoundFonts on macOS). Used as
+        the FileChooser's default browsing location so a user picking a new
+        bank naturally lands on the bundled set first. Returns an invalid
+        (non-existent) File outside of a macOS bundle build.
+    */
+    [[nodiscard]] juce::File getBundledSoundFontsDirectory() const noexcept;
+
 private:
+    void handleAsyncUpdate() override;
+    std::atomic<int> pendingQuickSlot_ { 0 };
     /** Cap on buffered message-thread note events; see postNote(). */
     static constexpr std::size_t maxQueuedNotes = 256;
     static constexpr int maxBanks = 4;
+    /** Total pitch-wheel swing in each direction, per the design spec. */
+    static constexpr float kPitchBendRangeSemitones = 2.0f;
+    /** Vibrato depth at full mod-wheel deflection (CC1 = 127). */
+    static constexpr float kMaxVibratoDepthCents = 50.0f;
 
     juce::AudioProcessorValueTreeState apvts_;
 
@@ -127,6 +202,7 @@ private:
 
     std::unique_ptr<VoicePool> voicePool_;
     BusProcessor busProcessor_;
+    DynamicsProcessor dynamicsProcessor_;
     FxProcessor fxProcessor_;
     int cachedOsFactorIndex_ = 2;
     double sampleRate_ = 48000.0;
@@ -141,6 +217,30 @@ private:
     // running we drop rather than grow unbounded.
     std::queue<std::tuple<int, bool, int>> noteQueue_;
     std::mutex noteQueueMutex_;
+
+    // Shared MIDI-performance state (see the postXxx()/getXxx() block above).
+    // Written by processBlock() from host MIDI, and by the UI wheel widgets
+    // from the message thread; read by processBlock() every block and by the
+    // editor for wheel repaint polling. No allocation/locking on either path.
+    std::atomic<float> pitchBendSemitones_ { 0.0f };
+    std::atomic<float> modWheelValue_ { 0.0f };
+    std::atomic<bool> sustainHeld_ { false };
+    std::atomic<bool> legatoEnabled_ { false };
+
+    // CC7 (master volume), CC11 (expression) and CC10 (pan). Persist across
+    // blocks like real hardware controllers; audio-thread only, so plain
+    // members rather than atomics are sufficient (the UI does not read or
+    // drive these directly, only host MIDI does).
+    float masterVolumeCc7_ = 1.0f;
+    float expressionCc11_ = 1.0f;
+    float panCc10_ = 0.5f;
+
+    // Mirrors the voiceLegato APVTS param at the block boundary, the same
+    // pattern as cachedOsFactorIndex_: a UI/automation change to the param is
+    // applied to legatoEnabled_ once per block, while a live CC65 message
+    // updates legatoEnabled_ (and this cache) immediately without ever
+    // writing back to the APVTS from the audio thread.
+    int cachedLegatoParamValue_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RomplerProcessor)
 };
