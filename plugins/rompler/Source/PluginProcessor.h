@@ -195,6 +195,48 @@ private:
         int velocity;
         bool noteOn;
     };
+    struct BlockParameters
+    {
+        float driveDb = 0.0f;
+        int curveId = 0;
+        float velToDriveDb = 0.0f;
+        int filterRouting = 0;
+        float filterOffsetCents = 0.0f;
+        int polyphony = VoicePool::maxVoices;
+        float attackMs = 0.0f;
+        float decayMs = 0.0f;
+        float sustainLevel = 100.0f;
+        float releaseMs = 0.0f;
+        float pitchBendSemitones = 0.0f;
+        float vibratoDepthCents = 0.0f;
+        float ccGain = 1.0f;
+        float pan = 0.5f;
+        float tapeDrivePercent = 0.0f;
+        float foldPercent = 0.0f;
+        float filterCutoffHz = 20000.0f;
+        float filterResonancePercent = 0.0f;
+        float compThreshold = -18.0f;
+        float compRatio = 3.0f;
+        float compAttack = 15.0f;
+        float compRelease = 180.0f;
+        float compMakeup = 0.0f;
+        float compMix = 0.0f;
+        float chorusRate = 1.0f;
+        float chorusDepth = 0.3f;
+        float chorusMix = 0.25f;
+        float reverbRoom = 0.4f;
+        float reverbDamp = 0.5f;
+        float reverbMix = 0.2f;
+        float delayMix = 0.0f;
+        float delayFeedback = 0.35f;
+        float bpm = 120.0f;
+        float outputGain = 1.0f;
+    };
+
+    void dispatchMidiMessage (const juce::MidiMessage&, SF2Loader&) noexcept;
+    void dispatchUiNote (const UiNoteEvent&, SF2Loader&) noexcept;
+    void renderRange (juce::AudioBuffer<float>&, int start, int count) noexcept;
+    void syncBlockParameters() noexcept;
     static constexpr int maxBanks = 4;
     /** Total pitch-wheel swing in each direction, per the design spec. */
     static constexpr float kPitchBendRangeSemitones = 2.0f;
@@ -215,6 +257,7 @@ private:
     BusProcessor busProcessor_;
     DynamicsProcessor dynamicsProcessor_;
     FxProcessor fxProcessor_;
+    BlockParameters blockParameters_;
     int cachedOsFactorIndex_ = 2;
     double sampleRate_ = 48000.0;
     std::atomic<int> currentBank_ { 0 };

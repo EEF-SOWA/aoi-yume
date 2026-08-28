@@ -71,57 +71,244 @@ bool RomplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
         || output == juce::AudioChannelSet::stereo();
 }
 
+void RomplerProcessor::syncBlockParameters() noexcept
+{
+    const auto value = [this] (const char* id, float fallback)
+    {
+        if (const auto* parameter = apvts_.getRawParameterValue (id))
+            return parameter->load();
+        return fallback;
+    };
+
+    const int requestedOsIndex = static_cast<int> (value (ParamIDs::busOsFactor,
+                                                           static_cast<float> (cachedOsFactorIndex_)));
+    if (requestedOsIndex != cachedOsFactorIndex_)
+    {
+        cachedOsFactorIndex_ = requestedOsIndex;
+        setLatencySamples (busProcessor_.getLatencySamples (cachedOsFactorIndex_));
+    }
+
+    const int requestedLegato = static_cast<int> (value (ParamIDs::voiceLegato,
+                                                          static_cast<float> (cachedLegatoParamValue_)));
+    if (requestedLegato != cachedLegatoParamValue_)
+    {
+        cachedLegatoParamValue_ = requestedLegato;
+        const bool enabled = requestedLegato != 0;
+        legatoEnabled_.store (enabled, std::memory_order_relaxed);
+        if (voicePool_)
+            voicePool_->setLegatoEnabled (enabled);
+    }
+
+    blockParameters_.driveDb = value (ParamIDs::voiceDrive, 0.0f);
+    blockParameters_.curveId = static_cast<int> (value (ParamIDs::voiceCurve, 0.0f));
+    blockParameters_.velToDriveDb = value (ParamIDs::voiceVelToDrive, 0.0f);
+    blockParameters_.filterRouting = static_cast<int> (value (ParamIDs::voiceFilterRouting, 0.0f));
+    blockParameters_.filterOffsetCents = value (ParamIDs::voiceFilterOffset, 0.0f);
+    blockParameters_.polyphony = static_cast<int> (value (ParamIDs::polyLimit,
+                                                           static_cast<float> (VoicePool::maxVoices)));
+    blockParameters_.attackMs = value (ParamIDs::envAttack, 0.0f);
+    blockParameters_.decayMs = value (ParamIDs::envDecay, 0.0f);
+    blockParameters_.sustainLevel = value (ParamIDs::envSustain, 100.0f);
+    blockParameters_.releaseMs = value (ParamIDs::envRelease, 0.0f);
+    blockParameters_.pitchBendSemitones = pitchBendSemitones_.load (std::memory_order_relaxed);
+    blockParameters_.vibratoDepthCents = modWheelValue_.load (std::memory_order_relaxed) * kMaxVibratoDepthCents;
+    blockParameters_.ccGain = masterVolumeCc7_ * expressionCc11_;
+    blockParameters_.pan = panCc10_;
+    blockParameters_.tapeDrivePercent = value (ParamIDs::busTapeDrive, 0.0f);
+    blockParameters_.foldPercent = value (ParamIDs::busFold, 0.0f);
+    blockParameters_.filterCutoffHz = value (ParamIDs::busFilterCutoff, 20000.0f);
+    blockParameters_.filterResonancePercent = value (ParamIDs::busFilterResonance, 0.0f);
+    blockParameters_.compThreshold = value (ParamIDs::compThreshold, -18.0f);
+    blockParameters_.compRatio = value (ParamIDs::compRatio, 3.0f);
+    blockParameters_.compAttack = value (ParamIDs::compAttack, 15.0f);
+    blockParameters_.compRelease = value (ParamIDs::compRelease, 180.0f);
+    blockParameters_.compMakeup = value (ParamIDs::compMakeup, 0.0f);
+    blockParameters_.compMix = value (ParamIDs::compMix, 0.0f);
+    blockParameters_.chorusRate = value (ParamIDs::fxChorusRate, 1.0f);
+    blockParameters_.chorusDepth = value (ParamIDs::fxChorusDepth, 30.0f) / 100.0f;
+    blockParameters_.chorusMix = value (ParamIDs::fxChorusMix, 25.0f) / 100.0f;
+    blockParameters_.reverbRoom = value (ParamIDs::fxReverbRoom, 40.0f) / 100.0f;
+    blockParameters_.reverbDamp = value (ParamIDs::fxReverbDamp, 50.0f) / 100.0f;
+    blockParameters_.reverbMix = value (ParamIDs::fxReverbMix, 20.0f) / 100.0f;
+    blockParameters_.delayMix = value (ParamIDs::fxDelayMix, 0.0f) / 100.0f;
+    blockParameters_.delayFeedback = value (ParamIDs::fxDelayFeedback, 35.0f) / 100.0f;
+    blockParameters_.outputGain = std::pow (10.0f, value (ParamIDs::outTrim, -3.0f) / 20.0f)
+                                * value (ParamIDs::outMix, 100.0f) / 100.0f;
+    blockParameters_.bpm = 120.0f;
+    if (auto* playHead = getPlayHead())
+        if (const auto position = playHead->getPosition())
+            if (const auto bpm = position->getBpm())
+                blockParameters_.bpm = static_cast<float> (*bpm);
+
+    if (voicePool_)
+        voicePool_->setPolyphony (blockParameters_.polyphony);
+}
+
+void RomplerProcessor::dispatchUiNote (const UiNoteEvent& event, SF2Loader& loader) noexcept
+{
+    if (event.noteOn)
+    {
+        const int bank = currentBank_.load (std::memory_order_relaxed);
+        const int program = currentProgram_.load (std::memory_order_relaxed);
+        if (Sample* sample = loader.getSample (bank, program, event.note, event.velocity))
+            voicePool_->start (sample, event.note, static_cast<float> (event.velocity) / 127.0f);
+    }
+    else
+    {
+        voicePool_->stop (event.note);
+    }
+}
+
+void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, SF2Loader& loader) noexcept
+{
+    if (msg.isNoteOn())
+    {
+        const int bank = currentBank_.load (std::memory_order_relaxed);
+        const int program = currentProgram_.load (std::memory_order_relaxed);
+        if (Sample* sample = loader.getSample (bank, program, msg.getNoteNumber(), msg.getVelocity()))
+            voicePool_->start (sample, msg.getNoteNumber(), static_cast<float> (msg.getVelocity()) / 127.0f);
+    }
+    else if (msg.isNoteOff())
+    {
+        voicePool_->stop (msg.getNoteNumber());
+    }
+    else if (msg.isProgramChange())
+    {
+        const int program = msg.getProgramChangeNumber();
+        currentProgram_.store (program, std::memory_order_relaxed);
+        if (program >= 0 && program < 8)
+            requestQuickSlot (program + 1);
+    }
+    else if (msg.isPitchWheel())
+    {
+        const float normalized = (static_cast<float> (msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
+        blockParameters_.pitchBendSemitones = juce::jlimit (-1.0f, 1.0f, normalized) * kPitchBendRangeSemitones;
+        pitchBendSemitones_.store (blockParameters_.pitchBendSemitones, std::memory_order_relaxed);
+    }
+    else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+    {
+        voicePool_->stopAll();
+    }
+    else if (msg.isController())
+    {
+        const int ccNumber = msg.getControllerNumber();
+        const int ccValue = msg.getControllerValue();
+        const float normalizedCc = static_cast<float> (ccValue) / 127.0f;
+        switch (ccNumber)
+        {
+            case 1:
+                modWheelValue_.store (normalizedCc, std::memory_order_relaxed);
+                blockParameters_.vibratoDepthCents = normalizedCc * kMaxVibratoDepthCents;
+                break;
+            case 7:
+                masterVolumeCc7_ = normalizedCc;
+                blockParameters_.ccGain = masterVolumeCc7_ * expressionCc11_;
+                break;
+            case 10:
+                panCc10_ = normalizedCc;
+                blockParameters_.pan = panCc10_;
+                break;
+            case 11:
+                expressionCc11_ = normalizedCc;
+                blockParameters_.ccGain = masterVolumeCc7_ * expressionCc11_;
+                break;
+            case 64:
+            {
+                const bool held = ccValue >= 64;
+                sustainHeld_.store (held, std::memory_order_relaxed);
+                voicePool_->setSustainHeld (held);
+                break;
+            }
+            case 65:
+            {
+                const bool enabled = ccValue >= 64;
+                legatoEnabled_.store (enabled, std::memory_order_relaxed);
+                voicePool_->setLegatoEnabled (enabled);
+                cachedLegatoParamValue_ = enabled ? 1 : 0;
+                break;
+            }
+            case 71:
+                if (auto* param = apvts_.getParameter (ParamIDs::voiceFilterOffset))
+                {
+                    param->setValueNotifyingHost (normalizedCc);
+                    blockParameters_.filterOffsetCents = param->convertFrom0to1 (normalizedCc);
+                }
+                break;
+            case 74:
+                if (auto* param = apvts_.getParameter (ParamIDs::busFilterCutoff))
+                {
+                    param->setValueNotifyingHost (normalizedCc);
+                    blockParameters_.filterCutoffHz = param->convertFrom0to1 (normalizedCc);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void RomplerProcessor::renderRange (juce::AudioBuffer<float>& buffer, int start, int count) noexcept
+{
+    if (count <= 0)
+        return;
+
+    std::array<float*, 2> channels {};
+    const int numChannels = buffer.getNumChannels();
+    for (int channel = 0; channel < numChannels; ++channel)
+        channels[static_cast<std::size_t> (channel)] = buffer.getWritePointer (channel) + start;
+    juce::AudioBuffer<float> range (channels.data(), numChannels, count);
+
+    float* outL = range.getWritePointer (0);
+    voicePool_->render (outL, count, static_cast<int> (sampleRate_), blockParameters_.driveDb,
+                        blockParameters_.velToDriveDb, blockParameters_.curveId,
+                        blockParameters_.filterRouting, blockParameters_.filterOffsetCents,
+                        blockParameters_.attackMs, blockParameters_.decayMs,
+                        blockParameters_.sustainLevel, blockParameters_.releaseMs,
+                        blockParameters_.pitchBendSemitones, blockParameters_.vibratoDepthCents);
+
+    if (blockParameters_.ccGain != 1.0f)
+        juce::FloatVectorOperations::multiply (outL, blockParameters_.ccGain, count);
+
+    if (numChannels > 1)
+    {
+        float* outR = range.getWritePointer (1);
+        juce::FloatVectorOperations::copy (outR, outL, count);
+        if (blockParameters_.pan != 0.5f)
+        {
+            const float pan = juce::jlimit (0.0f, 1.0f, blockParameters_.pan);
+            juce::FloatVectorOperations::multiply (outL, std::sin ((1.0f - pan) * juce::MathConstants<float>::halfPi), count);
+            juce::FloatVectorOperations::multiply (outR, std::sin (pan * juce::MathConstants<float>::halfPi), count);
+        }
+    }
+
+    busProcessor_.process (range, blockParameters_.tapeDrivePercent, blockParameters_.foldPercent,
+                           blockParameters_.filterCutoffHz, blockParameters_.filterResonancePercent,
+                           cachedOsFactorIndex_);
+    dynamicsProcessor_.process (range, blockParameters_.compThreshold, blockParameters_.compRatio,
+                                blockParameters_.compAttack, blockParameters_.compRelease,
+                                blockParameters_.compMakeup, blockParameters_.compMix);
+    fxProcessor_.process (range, blockParameters_.chorusRate, blockParameters_.chorusDepth,
+                          blockParameters_.chorusMix, blockParameters_.reverbRoom,
+                          blockParameters_.reverbDamp, blockParameters_.reverbMix,
+                          blockParameters_.delayMix, blockParameters_.delayFeedback,
+                          blockParameters_.bpm);
+    range.applyGain (blockParameters_.outputGain);
+}
+
 void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
-
     buffer.clear();
-
-    // Sync the oversampling factor at the block boundary, before any early
-    // return: the reported latency must track the parameter even while no
-    // SoundFont is loaded, so the host never sees a stale PDC figure when a
-    // font appears mid-session. The BusProcessor keeps all four oversamplers
-    // prepared, so switching here never allocates; only the reported latency
-    // moves, and setLatencySamples() itself no-ops while the value is
-    // unchanged, so the host is notified exactly once per real factor change.
-    {
-        const auto osFactorParam = apvts_.getRawParameterValue (ParamIDs::busOsFactor);
-        const int requestedOsIndex = osFactorParam ? static_cast<int> (osFactorParam->load()) : cachedOsFactorIndex_;
-        if (requestedOsIndex != cachedOsFactorIndex_)
-        {
-            cachedOsFactorIndex_ = requestedOsIndex;
-            setLatencySamples (busProcessor_.getLatencySamples (cachedOsFactorIndex_));
-        }
-    }
+    syncBlockParameters();
 
     SF2Loader* loader = activeLoader_.load (std::memory_order_acquire);
-    if (!voicePool_)
+    if (! voicePool_ || loader == nullptr)
         return;
 
-    // A full queue may have lost a note-off. Drain only one queue capacity per
-    // block so an active producer cannot extend audio-thread work indefinitely,
-    // then force all voices into release as a bounded state resynchronisation.
     const bool queueOverflowed = noteQueueOverflowed_.exchange (false, std::memory_order_acq_rel);
     UiNoteEvent uiNote {};
-    for (std::size_t drained = 0;
-         drained < maxQueuedNotes && noteQueue_.tryPop (uiNote);
-         ++drained)
-    {
-        if (uiNote.noteOn)
-        {
-            const int bank = currentBank_.load (std::memory_order_relaxed);
-            const int program = currentProgram_.load (std::memory_order_relaxed);
-            if (loader != nullptr)
-            {
-                if (Sample* sample = loader->getSample (bank, program, uiNote.note, uiNote.velocity))
-                    voicePool_->start (sample, uiNote.note, static_cast<float>(uiNote.velocity) / 127.0f);
-            }
-        }
-        else
-        {
-            voicePool_->stop (uiNote.note);
-        }
-    }
+    for (std::size_t drained = 0; drained < maxQueuedNotes && noteQueue_.tryPop (uiNote); ++drained)
+        dispatchUiNote (uiNote, *loader);
 
     if (queueOverflowed)
     {
@@ -129,261 +316,17 @@ void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         uiNoteQueueOverflowDiagnostic_.store (true, std::memory_order_release);
     }
 
-    if (loader == nullptr)
-        return;
-
-    float* outL = buffer.getWritePointer(0);
-    const int numSamples = buffer.getNumSamples();
-
-    for (const auto event : midiMessages)
+    const int blockSamples = buffer.getNumSamples();
+    int cursor = 0;
+    for (const auto metadata : midiMessages)
     {
-        const auto msg = event.getMessage();
-
-        if (msg.isNoteOn())
-        {
-            const int note = msg.getNoteNumber();
-            const int velocity = msg.getVelocity();
-            const int bank = currentBank_.load (std::memory_order_relaxed);
-            const int program = currentProgram_.load (std::memory_order_relaxed);
-            Sample* sample = loader->getSample(bank, program, note, velocity);
-
-            if (sample != nullptr)
-                voicePool_->start(sample, note, static_cast<float>(velocity) / 127.0f);
-        }
-        else if (msg.isNoteOff())
-        {
-            const int note = msg.getNoteNumber();
-            voicePool_->stop(note);
-        }
-       else if (msg.isProgramChange())
-       {
-           const auto program = msg.getProgramChangeNumber();
-           currentProgram_.store (program, std::memory_order_relaxed);
-           if (program >= 0 && program < 8)
-               requestQuickSlot (program + 1);
-       }
-        else if (msg.isPitchWheel())
-        {
-            // getPitchWheelValue() is 0..16383, center 8192. Normalize to
-            // [-1, 1] and scale by the fixed +-2 semitone range so the DSP
-            // reads the same units regardless of whether the bend came from
-            // host MIDI or the UI wheel drag (postPitchWheel()).
-            const int raw = msg.getPitchWheelValue();
-            const float normalized = (static_cast<float> (raw) - 8192.0f) / 8192.0f;
-            pitchBendSemitones_.store (juce::jlimit (-1.0f, 1.0f, normalized) * kPitchBendRangeSemitones,
-                                       std::memory_order_relaxed);
-        }
-        else if (msg.isAllNotesOff() || msg.isAllSoundOff())
-        {
-            // CC123/CC120 are represented by JUCE as controller messages as
-            // well, so handle them before the generic controller switch.
-            voicePool_->stopAll();
-        }
-        else if (msg.isController())
-        {
-            const int ccNumber = msg.getControllerNumber();
-            const int ccValue = msg.getControllerValue();
-
-            switch (ccNumber)
-            {
-                case 1: // Mod wheel -> vibrato depth. Holds its position.
-                    modWheelValue_.store (static_cast<float> (ccValue) / 127.0f, std::memory_order_relaxed);
-                    break;
-                case 7: // Channel volume.
-                    masterVolumeCc7_ = static_cast<float> (ccValue) / 127.0f;
-                    break;
-                case 10: // Pan.
-                    panCc10_ = static_cast<float> (ccValue) / 127.0f;
-                    break;
-                case 11: // Expression.
-                    expressionCc11_ = static_cast<float> (ccValue) / 127.0f;
-                    break;
-                case 64: // Sustain pedal.
-                {
-                    const bool held = ccValue >= 64;
-                    sustainHeld_.store (held, std::memory_order_relaxed);
-                    voicePool_->setSustainHeld (held);
-                    break;
-                }
-                case 65: // Legato switch.
-                {
-                    const bool enabled = ccValue >= 64;
-                    legatoEnabled_.store (enabled, std::memory_order_relaxed);
-                    voicePool_->setLegatoEnabled (enabled);
-                    cachedLegatoParamValue_ = enabled ? 1 : 0;
-                    break;
-                }
-                case 71: // Filter resonance/offset (mapped to voice filter offset).
-                {
-                    if (auto* param = apvts_.getParameter (ParamIDs::voiceFilterOffset))
-                    {
-                        const float normalizedCc = static_cast<float> (ccValue) / 127.0f;
-                        param->setValueNotifyingHost (normalizedCc);
-                    }
-                    break;
-                }
-                case 74: // Brightness (mapped to bus filter cutoff).
-                {
-                    if (auto* param = apvts_.getParameter (ParamIDs::busFilterCutoff))
-                    {
-                        const float normalizedCc = static_cast<float> (ccValue) / 127.0f;
-                        param->setValueNotifyingHost (normalizedCc);
-                    }
-                    break;
-                }
-                default:
-                    // Unsupported CCs are ignored per spec, not merely unused.
-                    break;
-            }
-        }
-   }
-
-    // Mirror the voiceLegato APVTS param into legatoEnabled_ at the block
-    // boundary, the same pattern as cachedOsFactorIndex_ above. A live CC65
-    // message (handled just above) already pushed the atomic/VoicePool state
-    // immediately and updated cachedLegatoParamValue_ to match, so this only
-    // fires when the *param* changed (UI toggle or automation), not on every
-    // block.
-    {
-        const auto legatoParam = apvts_.getRawParameterValue (ParamIDs::voiceLegato);
-        const int requestedLegato = legatoParam ? static_cast<int> (legatoParam->load()) : cachedLegatoParamValue_;
-        if (requestedLegato != cachedLegatoParamValue_)
-        {
-            cachedLegatoParamValue_ = requestedLegato;
-            const bool enabled = requestedLegato != 0;
-            legatoEnabled_.store (enabled, std::memory_order_relaxed);
-            voicePool_->setLegatoEnabled (enabled);
-        }
+        const int position = juce::jlimit (0, blockSamples, metadata.samplePosition);
+        renderRange (buffer, cursor, position - cursor);
+        dispatchMidiMessage (metadata.getMessage(), *loader);
+        cursor = position;
     }
-
-    const auto driveParam = apvts_.getRawParameterValue(ParamIDs::voiceDrive);
-    const auto curveParam = apvts_.getRawParameterValue(ParamIDs::voiceCurve);
-    const auto velToDriveParam = apvts_.getRawParameterValue(ParamIDs::voiceVelToDrive);
-    const auto filterRoutingParam = apvts_.getRawParameterValue(ParamIDs::voiceFilterRouting);
-    const auto filterOffsetParam = apvts_.getRawParameterValue(ParamIDs::voiceFilterOffset);
-    const auto polyLimitParam = apvts_.getRawParameterValue(ParamIDs::polyLimit);
-    const float driveDb = driveParam ? driveParam->load() : 0.0f;
-    const int curveId = curveParam ? static_cast<int>(curveParam->load()) : 0;
-    const float velToDriveDb = velToDriveParam ? velToDriveParam->load() : 0.0f;
-    const int filterRouting = filterRoutingParam ? static_cast<int>(filterRoutingParam->load()) : 0;
-    const float filterOffsetCents = filterOffsetParam ? filterOffsetParam->load() : 0.0f;
-
-    const auto envAttackParam = apvts_.getRawParameterValue(ParamIDs::envAttack);
-    const auto envDecayParam = apvts_.getRawParameterValue(ParamIDs::envDecay);
-    const auto envSustainParam = apvts_.getRawParameterValue(ParamIDs::envSustain);
-    const auto envReleaseParam = apvts_.getRawParameterValue(ParamIDs::envRelease);
-    const float attackMs = envAttackParam ? envAttackParam->load() : 0.0f;
-    const float decayMs = envDecayParam ? envDecayParam->load() : 0.0f;
-    const float sustainLevel = envSustainParam ? envSustainParam->load() : 100.0f;
-    const float releaseMs = envReleaseParam ? envReleaseParam->load() : 0.0f;
-
-   if (polyLimitParam)
-       voicePool_->setPolyphony (static_cast<int> (polyLimitParam->load()));
-
-    const float pitchBendSemitones = pitchBendSemitones_.load (std::memory_order_relaxed);
-    const float vibratoDepthCents = modWheelValue_.load (std::memory_order_relaxed) * kMaxVibratoDepthCents;
-
-    voicePool_->render(outL, numSamples, static_cast<int>(sampleRate_), driveDb, velToDriveDb,
-                        curveId, filterRouting, filterOffsetCents,
-                        attackMs, decayMs, sustainLevel, releaseMs,
-                        pitchBendSemitones, vibratoDepthCents);
-
-    // CC7 (volume) x CC11 (expression) is the standard MIDI gain-staging
-    // combination; apply it to the mono voice sum before duplicating to
-    // stereo so both channels share the same level.
-    const float ccGain = masterVolumeCc7_ * expressionCc11_;
-    if (ccGain != 1.0f)
-        juce::FloatVectorOperations::multiply (outL, ccGain, numSamples);
-
-   if (buffer.getNumChannels() > 1)
-   {
-       float* outR = buffer.getWritePointer(1);
-       juce::FloatVectorOperations::copy(outR, outL, numSamples);
-
-        // CC10 equal-power pan, applied post-duplication so a centered pan
-        // (0.5) is a pure no-op and does not disturb the mono-summed signal
-        // path above.
-        if (panCc10_ != 0.5f)
-        {
-            const float panPos = juce::jlimit (0.0f, 1.0f, panCc10_);
-            const float thetaLeft  = (1.0f - panPos) * juce::MathConstants<float>::halfPi;
-            const float thetaRight = panPos * juce::MathConstants<float>::halfPi;
-            const float gainL = std::sin (thetaLeft);
-            const float gainR = std::sin (thetaRight);
-            juce::FloatVectorOperations::multiply (outL, gainL, numSamples);
-            juce::FloatVectorOperations::multiply (outR, gainR, numSamples);
-        }
-   }
-
-   const auto tapeDriveParam = apvts_.getRawParameterValue(ParamIDs::busTapeDrive);
-    const auto foldParam = apvts_.getRawParameterValue(ParamIDs::busFold);
-    const auto filterCutoffParam = apvts_.getRawParameterValue (ParamIDs::busFilterCutoff);
-    const auto filterResonanceParam = apvts_.getRawParameterValue (ParamIDs::busFilterResonance);
-    const float tapeDrivePercent = tapeDriveParam ? tapeDriveParam->load() : 0.0f;
-    const float foldPercent = foldParam ? foldParam->load() : 0.0f;
-    const float filterCutoffHz = filterCutoffParam ? filterCutoffParam->load() : 20000.0f;
-    const float filterResonancePercent = filterResonanceParam ? filterResonanceParam->load() : 0.0f;
-
-    busProcessor_.process (buffer, tapeDrivePercent, foldPercent, filterCutoffHz,
-                           filterResonancePercent, cachedOsFactorIndex_);
-
-    // Dynamics is intentionally post-bus and pre-FX. It can catch peaks from
-    // the nonlinear master stage without causing the chorus/reverb tails to
-    // pump. The custom detector is stereo-linked, so one side never pulls the
-    // other side's image around.
-    const auto compThresholdP = apvts_.getRawParameterValue (ParamIDs::compThreshold);
-    const auto compRatioP     = apvts_.getRawParameterValue (ParamIDs::compRatio);
-    const auto compAttackP    = apvts_.getRawParameterValue (ParamIDs::compAttack);
-    const auto compReleaseP   = apvts_.getRawParameterValue (ParamIDs::compRelease);
-    const auto compMakeupP    = apvts_.getRawParameterValue (ParamIDs::compMakeup);
-    const auto compMixP       = apvts_.getRawParameterValue (ParamIDs::compMix);
-
-    dynamicsProcessor_.process (buffer,
-                                compThresholdP ? compThresholdP->load() : -18.0f,
-                                compRatioP     ? compRatioP->load()     : 3.0f,
-                                compAttackP    ? compAttackP->load()    : 15.0f,
-                                compReleaseP   ? compReleaseP->load()   : 180.0f,
-                                compMakeupP    ? compMakeupP->load()    : 0.0f,
-                                compMixP       ? compMixP->load()       : 0.0f);
-
-    const auto chorusRateP  = apvts_.getRawParameterValue (ParamIDs::fxChorusRate);
-    const auto chorusDepthP = apvts_.getRawParameterValue (ParamIDs::fxChorusDepth);
-    const auto chorusMixP   = apvts_.getRawParameterValue (ParamIDs::fxChorusMix);
-    const auto reverbRoomP  = apvts_.getRawParameterValue (ParamIDs::fxReverbRoom);
-    const auto reverbDampP  = apvts_.getRawParameterValue (ParamIDs::fxReverbDamp);
-    const auto reverbMixP   = apvts_.getRawParameterValue (ParamIDs::fxReverbMix);
-    const auto delayMixP    = apvts_.getRawParameterValue (ParamIDs::fxDelayMix);
-    const auto delayFeedbackP = apvts_.getRawParameterValue (ParamIDs::fxDelayFeedback);
-    float bpm = 120.0f;
-    if (auto* playHead = getPlayHead())
-    {
-        if (const auto position = playHead->getPosition())
-        {
-            if (const auto hostBpm = position->getBpm())
-                bpm = static_cast<float> (*hostBpm);
-        }
-    }
-
-    fxProcessor_.process (buffer,
-                          chorusRateP  ? chorusRateP->load()  : 1.0f,
-                          chorusDepthP ? chorusDepthP->load() / 100.0f : 0.3f,
-                          chorusMixP   ? chorusMixP->load()   / 100.0f : 0.25f,
-                          reverbRoomP  ? reverbRoomP->load()  / 100.0f : 0.4f,
-                          reverbDampP  ? reverbDampP->load()  / 100.0f : 0.5f,
-                          reverbMixP   ? reverbMixP->load()   / 100.0f : 0.2f,
-                          delayMixP ? delayMixP->load() / 100.0f : 0.0f,
-                          delayFeedbackP ? delayFeedbackP->load() / 100.0f : 0.35f,
-                          bpm);
-
-    const auto outTrimParam = apvts_.getRawParameterValue(ParamIDs::outTrim);
-    const auto outMixParam = apvts_.getRawParameterValue(ParamIDs::outMix);
-    const float outTrimDb = outTrimParam ? outTrimParam->load() : -3.0f;
-    const float outTrimGain = std::pow(10.0f, outTrimDb / 20.0f);
-    const float outMixGain = outMixParam ? outMixParam->load() / 100.0f : 1.0f;
-
-    buffer.applyGain(outTrimGain * outMixGain);
-
-    lastPeak_.store (buffer.getMagnitude (0, numSamples), std::memory_order_relaxed);
+    renderRange (buffer, cursor, blockSamples - cursor);
+    lastPeak_.store (buffer.getMagnitude (0, blockSamples), std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* RomplerProcessor::createEditor()
