@@ -29,6 +29,7 @@ void Voice::start(const Sample* sample, int midiNote, float velocity) noexcept
     midiNote_ = midiNote;
     phase_ = 0.0;
     envPhase_ = 0.0f;
+    envelopeLevel_ = 0.0f;
     vibratoPhase_ = 0.0;
     active_ = true;
     filterNeedsPrepare_ = true;
@@ -81,8 +82,18 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
                     float attackMs, float decayMs, float sustainLevel, float releaseMs,
                     float pitchBendSemitones, float vibratoDepthCents) noexcept
 {
-    if (!active_ || sample_ == nullptr || sample_->data.empty())
+    if (!active_)
+    {
+        envelopeLevel_ = 0.0f;
         return;
+    }
+
+    if (sample_ == nullptr || sample_->data.empty())
+    {
+        active_ = false;
+        envelopeLevel_ = 0.0f;
+        return;
+    }
 
     if (filterNeedsPrepare_ || filterSampleRate_ != hostSampleRate)
     {
@@ -149,9 +160,11 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
     for (int i = 0; i < numSamples; ++i)
     {
         const float env = adsr_.tick();
+        envelopeLevel_ = env;
         if (env <= 0.0f && !adsr_.isActive())
         {
             active_ = false;
+            envelopeLevel_ = 0.0f;
             break;
         }
 
@@ -182,6 +195,7 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
                 else
                 {
                     active_ = false;
+                    envelopeLevel_ = 0.0f;
                     break;
                 }
             }
@@ -228,6 +242,27 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
     }
 }
 
+int VoicePool::activeVoiceCount() const noexcept
+{
+    return static_cast<int> (std::count_if (voices_.begin(), voices_.end(), [] (const Voice& voice)
+    {
+        return voice.isActive();
+    }));
+}
+
+int VoicePool::voiceIndexForNote(int midiNote) const noexcept
+{
+    if (midiNote < 0 || midiNote >= 128)
+        return -1;
+
+    const int voiceIndex = noteToVoice_[static_cast<std::size_t>(midiNote)];
+    if (voiceIndex < 0 || static_cast<std::size_t>(voiceIndex) >= voices_.size())
+        return -1;
+
+    const Voice& voice = voices_[static_cast<std::size_t>(voiceIndex)];
+    return voice.isActive() && voice.note() == midiNote ? voiceIndex : -1;
+}
+
 void VoicePool::setPolyphony(int numVoices) noexcept
 {
     polyphony_ = juce::jlimit (1, static_cast<int>(voices_.size()), numVoices);
@@ -259,6 +294,20 @@ void VoicePool::setLegatoEnabled(bool enabled) noexcept
     legatoEnabled_ = enabled;
 }
 
+void VoicePool::startVoice(Voice& voice, const Sample* sample, int midiNote, float velocity) noexcept
+{
+    const int voiceIndex = static_cast<int> (&voice - voices_.data());
+    const int victimNote = voice.note();
+    if (victimNote >= 0 && victimNote < 128
+        && noteToVoice_[static_cast<std::size_t>(victimNote)] == voiceIndex)
+        noteToVoice_[static_cast<std::size_t>(victimNote)] = -1;
+
+    voice.start (sample, midiNote, velocity);
+    voice.setStartSequence (nextStartSequence_++);
+    noteToVoice_[static_cast<std::size_t>(midiNote)] = voiceIndex;
+    leadVoiceIndex_ = voiceIndex;
+}
+
 void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexcept
 {
     if (midiNote < 0 || midiNote >= 128)
@@ -288,7 +337,8 @@ void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexce
         Voice& lead = voices_[static_cast<std::size_t>(leadVoiceIndex_)];
         const int previousNote = lead.note();
         lead.retarget (sample, midiNote);
-        if (previousNote >= 0 && previousNote < 128 && previousNote != midiNote)
+        if (previousNote >= 0 && previousNote < 128 && previousNote != midiNote
+            && noteToVoice_[static_cast<std::size_t>(previousNote)] == leadVoiceIndex_)
             noteToVoice_[static_cast<std::size_t>(previousNote)] = -1;
         noteToVoice_[static_cast<std::size_t>(midiNote)] = leadVoiceIndex_;
         return;
@@ -302,8 +352,7 @@ void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexce
         && voices_[static_cast<std::size_t>(existing)].note() == midiNote
         && voices_[static_cast<std::size_t>(existing)].isActive())
     {
-        voices_[static_cast<std::size_t>(existing)].start (sample, midiNote, velocity);
-        leadVoiceIndex_ = existing;
+        startVoice (voices_[static_cast<std::size_t>(existing)], sample, midiNote, velocity);
         return;
     }
 
@@ -311,10 +360,7 @@ void VoicePool::start(const Sample* sample, int midiNote, float velocity) noexce
     if (voice == nullptr)
         return;
 
-    voice->start (sample, midiNote, velocity);
-    noteToVoice_[static_cast<std::size_t>(midiNote)] =
-        static_cast<int>(voice - voices_.data());
-    leadVoiceIndex_ = static_cast<int>(voice - voices_.data());
+    startVoice (*voice, sample, midiNote, velocity);
 }
 
 void VoicePool::stop(int midiNote) noexcept
@@ -377,23 +423,56 @@ Voice* VoicePool::findFreeVoice() noexcept
         if (!voices_[i].isActive())
             return &voices_[i];
 
-    // Second pass: a slot still rendering its release tail. Reallocating it is
-    // preferable to silently dropping the new note, and re-triggering merely
-    // overrides the fade with the fresh attack.
-    for (std::size_t i = 0; i < limit; ++i)
-        if (voices_[i].isReleasing())
-            return &voices_[i];
+    const auto quieterThenOlder = [this] (std::size_t candidate, std::size_t incumbent)
+    {
+        const Voice& candidateVoice = voices_[candidate];
+        const Voice& incumbentVoice = voices_[incumbent];
+        const float candidateLevel = candidateVoice.envelopeLevel();
+        const float incumbentLevel = incumbentVoice.envelopeLevel();
+        return candidateLevel < incumbentLevel
+            || (!(incumbentLevel < candidateLevel)
+                && candidateVoice.startSequence() < incumbentVoice.startSequence());
+    };
 
-    // Third pass: the whole pool is busy with sustained notes. Steal the
-    // *oldest* active voice so the new note is never silently dropped; the
-    // oldest has decayed the furthest, so it is the least audible victim.
-    // (Voice::start() rewrites all state, so the steal is click-free apart
-    // from the natural note cut.)
-    std::size_t oldest = 0;
-    for (std::size_t i = 1; i < limit; ++i)
-        if (voices_[i].isActive())
-            oldest = i;
-    return &voices_[oldest];
+    // Second pass: sacrifice the quietest release tail first, breaking equal
+    // envelope levels by attack age to keep behavior reproducible.
+    std::size_t releaseVictim = limit;
+    for (std::size_t i = 0; i < limit; ++i)
+        if (voices_[i].isReleasing()
+            && (releaseVictim == limit || quieterThenOlder (i, releaseVictim)))
+            releaseVictim = i;
+    if (releaseVictim != limit)
+        return &voices_[releaseVictim];
+
+    // Finally choose the quietest active voice. Prefer an equally quiet
+    // unprotected voice over the legato lead or a physically held key, while
+    // still allowing a materially quieter protected voice to be selected.
+    std::size_t protectedVictim = limit;
+    std::size_t unprotectedVictim = limit;
+    for (std::size_t i = 0; i < limit; ++i)
+    {
+        if (!voices_[i].isActive())
+            continue;
+        std::size_t& victim = isProtectedFromStealing (i) ? protectedVictim : unprotectedVictim;
+        if (victim == limit || quieterThenOlder (i, victim))
+            victim = i;
+    }
+
+    if (unprotectedVictim == limit)
+        return protectedVictim == limit ? nullptr : &voices_[protectedVictim];
+    if (protectedVictim == limit
+        || !(voices_[protectedVictim].envelopeLevel() < voices_[unprotectedVictim].envelopeLevel()))
+        return &voices_[unprotectedVictim];
+    return &voices_[protectedVictim];
+}
+
+bool VoicePool::isProtectedFromStealing(std::size_t voiceIndex) const noexcept
+{
+    if (static_cast<int>(voiceIndex) == leadVoiceIndex_)
+        return true;
+
+    const int note = voices_[voiceIndex].note();
+    return note >= 0 && note < 128 && keyHeld_[static_cast<std::size_t>(note)];
 }
 
 void VoicePool::render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
@@ -406,10 +485,19 @@ void VoicePool::render(float* output, int numSamples, int hostSampleRate, float 
     const auto limit = std::min (static_cast<std::size_t>(polyphony_), voices_.size());
     for (std::size_t i = 0; i < limit; ++i)
         if (voices_[i].isActive())
+        {
             voices_[i].render(output, numSamples, hostSampleRate, driveDb, velToDriveDb,
                               curveId, filterRouting, filterOffsetCents,
                               attackMs, decayMs, sustainLevel, releaseMs,
                               pitchBendSemitones, vibratoDepthCents);
+            if (!voices_[i].isActive())
+            {
+                const int note = voices_[i].note();
+                if (note >= 0 && note < 128
+                    && noteToVoice_[static_cast<std::size_t>(note)] == static_cast<int>(i))
+                    noteToVoice_[static_cast<std::size_t>(note)] = -1;
+            }
+        }
 }
 
 } // namespace aod

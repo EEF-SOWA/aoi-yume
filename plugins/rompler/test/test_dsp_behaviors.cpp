@@ -33,6 +33,73 @@ float blockPeak (const float* output, int numSamples)
 }
 } // namespace
 
+TEST_CASE ("voice pool prepares the public 128-voice default capacity", "[dsp][voice]")
+{
+    aod::VoicePool pool;
+
+    REQUIRE (aod::VoicePool::maxVoices == 128);
+    REQUIRE (pool.preparedCapacity() == aod::VoicePool::maxVoices);
+    REQUIRE (pool.activeVoiceCount() == 0);
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+}
+
+TEST_CASE ("voice pool starts all 128 MIDI notes concurrently", "[dsp][rt][voice]")
+{
+    aod::VoicePool pool;
+    const aod::Sample sample = makeTone();
+
+    for (int note = 0; note < 128; ++note)
+        pool.start (&sample, note, 0.5f);
+
+    REQUIRE (pool.activeVoiceCount() == 128);
+    for (int note = 0; note < 128; ++note)
+        REQUIRE (pool.voiceIndexForNote (note) == note);
+}
+
+TEST_CASE ("stealing a release voice clears only its victim note mapping", "[dsp][voice]")
+{
+    aod::VoicePool pool (2);
+    const aod::Sample sample = makeTone();
+
+    pool.start (&sample, 60, 0.5f);
+    pool.start (&sample, 62, 0.5f);
+    pool.stop (60);
+    pool.start (&sample, 64, 0.5f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 1);
+    REQUIRE (pool.voiceIndexForNote (64) == 0);
+}
+
+TEST_CASE ("voice stealing prioritizes a release tail before held voices", "[dsp][voice]")
+{
+    aod::VoicePool pool (2);
+    const aod::Sample sample = makeTone();
+
+    pool.start (&sample, 60, 0.5f);
+    pool.start (&sample, 62, 0.5f);
+    pool.stop (60);
+    pool.start (&sample, 64, 0.5f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 1);
+    REQUIRE (pool.voiceIndexForNote (64) == 0);
+}
+
+TEST_CASE ("voice stealing uses start order when envelope levels are equal", "[dsp][voice]")
+{
+    aod::VoicePool pool (2);
+    const aod::Sample sample = makeTone();
+
+    pool.start (&sample, 60, 0.5f);
+    pool.start (&sample, 62, 0.5f);
+    pool.start (&sample, 64, 0.5f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 1);
+    REQUIRE (pool.voiceIndexForNote (64) == 0);
+}
+
 TEST_CASE ("polyphone cap stops allocating voices past the limit", "[dsp][voice]")
 {
     aod::VoicePool pool;

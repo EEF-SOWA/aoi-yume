@@ -51,6 +51,11 @@ public:
     [[nodiscard]] int note() const noexcept { return midiNote_; }
     /** How far the envelope has run; used to pick the oldest voice when stealing. */
     [[nodiscard]] float envPhase() const noexcept { return envPhase_; }
+    /** Current ADSR level, updated per rendered sample for deterministic stealing. */
+    [[nodiscard]] float envelopeLevel() const noexcept { return envelopeLevel_; }
+    /** Monotonic sequence assigned by VoicePool on every fresh attack. */
+    [[nodiscard]] std::uint64_t startSequence() const noexcept { return startSequence_; }
+    void setStartSequence(std::uint64_t sequence) noexcept { startSequence_ = sequence; }
 
     void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
                 int curveId, int filterRouting, float filterOffsetCents,
@@ -64,6 +69,8 @@ private:
     bool active_ = false;
     int midiNote_ = -1;
     float envPhase_ = 0.0f;
+    float envelopeLevel_ = 0.0f;
+    std::uint64_t startSequence_ = 0;
 
     // Per-voice vibrato LFO phase, in radians. Advances at a fixed musical
     // rate (see kVibratoRateHz in Sampler.cpp) independent of pitch bend;
@@ -100,9 +107,18 @@ private:
 class VoicePool
 {
 public:
-    static constexpr int maxVoices = 32;
+    static constexpr int maxVoices = 128;
 
-    explicit VoicePool(int numVoices = maxVoices) : voices_(static_cast<std::size_t>(numVoices)) {}
+    explicit VoicePool(int numVoices = maxVoices)
+        : voices_(static_cast<std::size_t>(juce::jmax (1, numVoices)))
+        , polyphony_(static_cast<int>(voices_.size()))
+    {
+        noteToVoice_.fill (-1);
+    }
+
+    [[nodiscard]] int activeVoiceCount() const noexcept;
+    [[nodiscard]] int voiceIndexForNote(int midiNote) const noexcept;
+    [[nodiscard]] int preparedCapacity() const noexcept { return static_cast<int>(voices_.size()); }
 
     /** Caps the number of concurrently playing voices. Call from the audio thread. */
     void setPolyphony(int numVoices) noexcept;
@@ -133,7 +149,8 @@ public:
 private:
     std::vector<Voice> voices_;
     std::array<int, 128> noteToVoice_ {};
-    int polyphony_ = static_cast<int>(voices_.size());
+    int polyphony_ = 0;
+    std::uint64_t nextStartSequence_ = 0;
 
     bool sustainHeld_ = false;
     bool legatoEnabled_ = false;
@@ -148,6 +165,8 @@ private:
     int leadVoiceIndex_ = -1;
 
     void releaseNote(int midiNote) noexcept;
+    void startVoice(Voice& voice, const Sample* sample, int midiNote, float velocity) noexcept;
+    [[nodiscard]] bool isProtectedFromStealing(std::size_t voiceIndex) const noexcept;
 
     [[nodiscard]] Voice* findFreeVoice() noexcept;
 };

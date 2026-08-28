@@ -31,7 +31,7 @@ RomplerProcessor::~RomplerProcessor()
 void RomplerProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock)
 {
     sampleRate_ = sampleRate;
-    voicePool_ = std::make_unique<VoicePool>();
+    voicePool_ = std::make_unique<VoicePool> (VoicePool::maxVoices);
 
     // Surface the bundled SoundFont so the plugin starts usable without a
     // manual Load step when the packaged font is present.
