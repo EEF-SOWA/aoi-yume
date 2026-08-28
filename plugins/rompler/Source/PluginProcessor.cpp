@@ -302,19 +302,27 @@ void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     syncBlockParameters();
 
     SF2Loader* loader = activeLoader_.load (std::memory_order_acquire);
-    if (! voicePool_ || loader == nullptr)
+    if (! voicePool_)
         return;
 
     const bool queueOverflowed = noteQueueOverflowed_.exchange (false, std::memory_order_acq_rel);
     UiNoteEvent uiNote {};
     for (std::size_t drained = 0; drained < maxQueuedNotes && noteQueue_.tryPop (uiNote); ++drained)
-        dispatchUiNote (uiNote, *loader);
+    {
+        if (loader != nullptr)
+            dispatchUiNote (uiNote, *loader);
+        else if (! uiNote.noteOn)
+            voicePool_->stop (uiNote.note);
+    }
 
     if (queueOverflowed)
     {
         voicePool_->stopAll();
         uiNoteQueueOverflowDiagnostic_.store (true, std::memory_order_release);
     }
+
+    if (loader == nullptr)
+        return;
 
     const int blockSamples = buffer.getNumSamples();
     int cursor = 0;

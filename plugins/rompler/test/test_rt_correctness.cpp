@@ -10,6 +10,8 @@ namespace
 {
 constexpr double kSampleRate = 48000.0;
 constexpr int kBlockSize = 512;
+constexpr int kEarlyOnsetSearchSamples = 64;
+constexpr float kAudibleEpsilon = 1.0e-5f;
 
 juce::File testSf2File()
 {
@@ -22,6 +24,7 @@ struct ProcessorFixture
     int bank = 0;
     int program = 0;
     int key = -1;
+    int onsetSample = -1;
 
     ProcessorFixture()
     {
@@ -46,7 +49,16 @@ struct ProcessorFixture
                 auditionMidi.addEvent (juce::MidiMessage::noteOn (1, candidate, static_cast<juce::uint8> (100)), 0);
                 processor.processBlock (audition, auditionMidi);
 
-                if (audition.getMagnitude (0, 0, audition.getNumSamples()) > 0.0f)
+                for (int sample = 0; sample < kEarlyOnsetSearchSamples; ++sample)
+                {
+                    if (std::abs (audition.getSample (0, sample)) > kAudibleEpsilon)
+                    {
+                        onsetSample = sample;
+                        break;
+                    }
+                }
+
+                if (onsetSample >= 0)
                 {
                     bank = candidateBank;
                     program = candidateProgram;
@@ -59,6 +71,7 @@ struct ProcessorFixture
         }
 
         REQUIRE (key >= 0);
+        REQUIRE (onsetSample >= 0);
         initialiseProcessor();
         processor.selectPreset (bank, program);
         configureDryImmediateEnvelope();
@@ -79,6 +92,7 @@ struct ProcessorFixture
     void configureDryImmediateEnvelope()
     {
         setParam (aod::ParamIDs::envAttack, 0.0f);
+        setParam (aod::ParamIDs::busOsFactor, 0.0f);
         setParam (aod::ParamIDs::fxChorusMix, 0.0f);
         setParam (aod::ParamIDs::fxReverbMix, 0.0f);
         setParam (aod::ParamIDs::fxDelayMix, 0.0f);
@@ -105,6 +119,16 @@ TEST_CASE ("host note-on starts rendering at its MIDI sample offset", "[rt][midi
         SKIP ("test SF2 corpus not present on this machine");
 
     ProcessorFixture fixture;
+    juce::AudioBuffer<float> reference (2, kBlockSize);
+    juce::MidiBuffer referenceMidi;
+    referenceMidi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 0);
+    fixture.processor.processBlock (reference, referenceMidi);
+    REQUIRE (std::abs (reference.getSample (0, fixture.onsetSample)) > kAudibleEpsilon);
+
+    fixture.initialiseProcessor();
+    fixture.processor.selectPreset (fixture.bank, fixture.program);
+    fixture.configureDryImmediateEnvelope();
+
     juce::AudioBuffer<float> buffer (2, kBlockSize);
     juce::MidiBuffer midi;
     midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 127);
@@ -112,7 +136,7 @@ TEST_CASE ("host note-on starts rendering at its MIDI sample offset", "[rt][midi
     fixture.processor.processBlock (buffer, midi);
 
     REQUIRE (magnitude (buffer, 0, 127) == Catch::Approx (0.0f).margin (1.0e-7f));
-    REQUIRE (magnitude (buffer, 127, kBlockSize - 127) > 0.0f);
+    REQUIRE (std::abs (buffer.getSample (0, 127 + fixture.onsetSample)) > kAudibleEpsilon);
 }
 
 TEST_CASE ("host note-off starts release at its MIDI sample offset", "[rt][midi]")
@@ -132,5 +156,39 @@ TEST_CASE ("host note-off starts release at its MIDI sample offset", "[rt][midi]
 
     REQUIRE (magnitude (buffer, 0, 64) == Catch::Approx (0.0f).margin (1.0e-7f));
     REQUIRE (magnitude (buffer, 64, 128) > 0.0f);
-    REQUIRE (magnitude (buffer, 256, kBlockSize - 256) < 1.0e-5f);
+    REQUIRE (magnitude (buffer, 192, kBlockSize - 192) < kAudibleEpsilon);
+}
+
+TEST_CASE ("UI queue drains and recovers while no SoundFont is active", "[rt][midi]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    fixture.setParam (aod::ParamIDs::envRelease, 0.0f);
+
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 0);
+    fixture.processor.processBlock (buffer, midi);
+    const float soundingPeak = magnitude (buffer, 0, kBlockSize);
+    REQUIRE (soundingPeak > kAudibleEpsilon);
+
+    fixture.processor.removeBank (fixture.processor.getActiveBankSlot());
+    fixture.processor.postNote (fixture.key, false, 0);
+    fixture.processor.postNote (fixture.key, true, 100);
+    midi.clear();
+    fixture.processor.processBlock (buffer, midi);
+
+    fixture.processor.loadSoundFont (testSf2File());
+    fixture.processor.selectPreset (fixture.bank, fixture.program);
+    fixture.processor.processBlock (buffer, midi);
+    REQUIRE (magnitude (buffer, 0, kBlockSize) < soundingPeak * 0.1f);
+
+    fixture.processor.removeBank (fixture.processor.getActiveBankSlot());
+    for (int event = 0; event < 256; ++event)
+        fixture.processor.postNote (fixture.key, true, 100);
+    fixture.processor.postNote (fixture.key, false, 0);
+    fixture.processor.processBlock (buffer, midi);
+    REQUIRE (fixture.processor.consumeUiNoteQueueOverflow());
 }
