@@ -42,6 +42,8 @@ public:
         No-op if the voice is not currently active.
     */
     void retarget(const Sample* sample, int midiNote) noexcept;
+    /** Immediately retires the slot and clears its current note ownership. */
+    void retire() noexcept;
     /** Begins the release phase; the voice deactivates once the ADSR fades to zero. */
     void stop() noexcept;
     [[nodiscard]] bool isActive() const noexcept { return active_; }

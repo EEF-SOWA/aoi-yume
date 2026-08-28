@@ -182,6 +182,74 @@ TEST_CASE ("host note-off starts release at its MIDI sample offset", "[rt][midi]
     REQUIRE (magnitude (buffer, 192, kBlockSize - 192) < kAudibleEpsilon);
 }
 
+TEST_CASE ("processor keeps 128-voice MIDI lifecycle sample-accurate", "[rt][midi][voice]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    fixture.setParam (aod::ParamIDs::polyLimit, 128.0f);
+    fixture.setParam (aod::ParamIDs::envRelease, 0.0f);
+
+    juce::AudioBuffer<float> buffer (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 96);
+    midi.addEvent (juce::MidiMessage::noteOff (1, fixture.key), 224);
+    fixture.processor.processBlock (buffer, midi);
+
+    REQUIRE (magnitude (buffer, 0, 96) == Catch::Approx (0.0f).margin (1.0e-7f));
+    REQUIRE (magnitude (buffer, 96, 128) > kAudibleEpsilon);
+    REQUIRE (magnitude (buffer, 224, kBlockSize - 224) < kAudibleEpsilon);
+
+    // The immediately following note-on must allocate a retired slot rather
+    // than find an old mapping that remains live after the zero-time release.
+    buffer.clear();
+    midi.clear();
+    midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 64);
+    fixture.processor.processBlock (buffer, midi);
+    REQUIRE (magnitude (buffer, 0, 64) == Catch::Approx (0.0f).margin (1.0e-7f));
+    REQUIRE (magnitude (buffer, 64, kBlockSize - 64) > kAudibleEpsilon);
+}
+
+TEST_CASE ("APVTS sustain percentage is normalized before voice rendering", "[rt][envelope]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    ProcessorFixture fixture;
+    fixture.setParam (aod::ParamIDs::envAttack, 0.0f);
+    fixture.setParam (aod::ParamIDs::envDecay, 5.0f);
+    fixture.setParam (aod::ParamIDs::envSustain, 100.0f);
+    juce::AudioBuffer<float> full (2, kBlockSize);
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 0);
+    fixture.processor.processBlock (full, midi);
+    full.clear();
+    midi.clear();
+    fixture.processor.processBlock (full, midi);
+    const float fullLevel = magnitude (full, 0, kBlockSize);
+    REQUIRE (fullLevel > kAudibleEpsilon);
+
+    fixture.initialiseProcessor();
+    fixture.processor.selectPreset (fixture.bank, fixture.program);
+    fixture.configureDryImmediateEnvelope();
+    fixture.setParam (aod::ParamIDs::envDecay, 5.0f);
+    fixture.setParam (aod::ParamIDs::envSustain, 50.0f);
+    juce::AudioBuffer<float> half (2, kBlockSize);
+    midi.clear();
+    midi.addEvent (juce::MidiMessage::noteOn (1, fixture.key, static_cast<juce::uint8> (100)), 0);
+    fixture.processor.processBlock (half, midi);
+    half.clear();
+    midi.clear();
+    fixture.processor.processBlock (half, midi);
+    const float halfLevel = magnitude (half, 0, kBlockSize);
+
+    // The post-drive Tanh makes an exact 0.5 amplitude comparison invalid,
+    // but 50% sustain must be materially below 100%, not clamped to unity.
+    REQUIRE (halfLevel > fullLevel * 0.35f);
+    REQUIRE (halfLevel < fullLevel * 0.9f);
+}
+
 TEST_CASE ("UI queue drains and recovers while no SoundFont is active", "[rt][midi]")
 {
     if (! testSf2File().existsAsFile())

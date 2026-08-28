@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -77,7 +78,19 @@ TEST_CASE ("voice stealing prioritizes a release tail before held voices", "[dsp
     const aod::Sample sample = makeTone();
 
     pool.start (&sample, 60, 0.5f);
+    std::vector<float> block (4096);
+    // Establish a quiet, but still audible, release candidate before adding
+    // the second voice. This makes the selected victim observable by note.
+    pool.render (block.data(), static_cast<int> (block.size()), kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.2f, 100.0f, 0.0f, 0.0f);
+    pool.stop (60);
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), 64, kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.2f, 100.0f, 0.0f, 0.0f);
     pool.start (&sample, 62, 0.5f);
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), 2, kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.2f, 100.0f, 0.0f, 0.0f);
     pool.stop (60);
     pool.start (&sample, 64, 0.5f);
 
@@ -100,30 +113,124 @@ TEST_CASE ("voice stealing uses start order when envelope levels are equal", "[d
     REQUIRE (pool.voiceIndexForNote (64) == 0);
 }
 
-TEST_CASE ("polyphone cap stops allocating voices past the limit", "[dsp][voice]")
+TEST_CASE ("voice stealing chooses the quietest held envelope", "[dsp][voice]")
+{
+    aod::VoicePool pool (2);
+    const aod::Sample sample = makeTone();
+    std::vector<float> block (4096);
+
+    pool.start (&sample, 60, 0.5f);
+    // Note 60 reaches its 20% sustain before note 62 starts its full-level
+    // attack. Both keys remain held, so release status cannot decide it.
+    pool.render (block.data(), static_cast<int> (block.size()), kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.2f, 100.0f, 0.0f, 0.0f);
+    pool.start (&sample, 62, 0.5f);
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), 2, kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.2f, 100.0f, 0.0f, 0.0f);
+
+    pool.start (&sample, 64, 0.5f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 1);
+    REQUIRE (pool.voiceIndexForNote (64) == 0);
+}
+
+TEST_CASE ("polyphony capacity steals the old mapping for the new note", "[dsp][voice]")
 {
     aod::VoicePool pool;
     const aod::Sample sample = makeTone();
 
     pool.setPolyphony (1);
 
-    // note-to-voice index is not public, but the observable behaviour is: with
-    // only one voice slot, the second simultaneous note is dropped silently.
     pool.start (&sample, 60, 0.5f);
     pool.start (&sample, 62, 0.5f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 0);
 
     std::vector<float> block (static_cast<std::size_t> (kBlockSize));
     pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
 
-    // One voice playing a 1s tone within a 512-frame block => non-zero but a
-    // single voice's amplitude, not two stacked. We simply assert it fired.
+    // One occupied slot remains, now owned by the new note rather than a
+    // silently dropped note-on.
     REQUIRE (blockPeak (block.data(), kBlockSize) > 0.0f);
+}
 
-    // Raising polyphony lets the dropped note register on the next render.
-    pool.setPolyphony (4);
-    std::vector<float> block2 (static_cast<std::size_t> (kBlockSize));
-    pool.render (block2.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
-    REQUIRE (blockPeak (block2.data(), kBlockSize) > 0.0f);
+TEST_CASE ("lowering polyphony retires out-of-range voices permanently", "[dsp][voice]")
+{
+    aod::VoicePool pool;
+    const aod::Sample sample = makeTone();
+
+    for (int note = 0; note < aod::VoicePool::maxVoices; ++note)
+        pool.start (&sample, note, 0.5f);
+    REQUIRE (pool.activeVoiceCount() == aod::VoicePool::maxVoices);
+
+    pool.setPolyphony (32);
+    REQUIRE (pool.activeVoiceCount() == 32);
+    for (int note = 0; note < 32; ++note)
+        REQUIRE (pool.voiceIndexForNote (note) == note);
+    for (int note = 32; note < aod::VoicePool::maxVoices; ++note)
+        REQUIRE (pool.voiceIndexForNote (note) == -1);
+
+    pool.setPolyphony (aod::VoicePool::maxVoices);
+    REQUIRE (pool.activeVoiceCount() == 32);
+    pool.start (&sample, 100, 0.5f);
+    REQUIRE (pool.voiceIndexForNote (100) == 32);
+}
+
+TEST_CASE ("legato retarget to a shorter sample resets sample-dependent state", "[dsp][voice][legato]")
+{
+    aod::Sample longLoop = makeTone();
+    longLoop.loopStart = 200;
+    longLoop.loopEnd = 300;
+    longLoop.loopEnabled = true;
+    aod::Sample shortSample;
+    shortSample.data.assign (16, 0.5f);
+    shortSample.sampleRate = kSampleRate;
+    shortSample.loopStart = 0;
+    shortSample.loopEnd = 15;
+    shortSample.loopEnabled = true;
+
+    aod::VoicePool pool (1);
+    pool.setLegatoEnabled (true);
+    pool.start (&longLoop, 60, 1.0f);
+    std::vector<float> block (256);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        std::fill (block.begin(), block.end(), 0.0f);
+        pool.render (block.data(), static_cast<int> (block.size()), kSampleRate,
+                     0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 100.0f, 0.0f, 0.0f);
+    }
+
+    pool.start (&shortSample, 62, 1.0f);
+    std::fill (block.begin(), block.end(), 0.0f);
+    pool.render (block.data(), static_cast<int> (block.size()), kSampleRate,
+                 0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 100.0f, 0.0f, 0.0f);
+
+    REQUIRE (pool.voiceIndexForNote (60) == -1);
+    REQUIRE (pool.voiceIndexForNote (62) == 0);
+    REQUIRE (blockPeak (block.data(), static_cast<int> (block.size())) > 0.1f);
+}
+
+TEST_CASE ("ADSR sustain level uses normalized unity range", "[dsp][voice][envelope]")
+{
+    aod::Sample constant;
+    constant.data.assign (kSampleRate, 1.0f);
+    constant.sampleRate = kSampleRate;
+    aod::VoicePool pool;
+    pool.start (&constant, 60, 1.0f);
+    std::vector<float> block (512);
+
+    for (int pass = 0; pass < 8; ++pass)
+    {
+        std::fill (block.begin(), block.end(), 0.0f);
+        pool.render (block.data(), static_cast<int> (block.size()), kSampleRate,
+                     0.0f, 0.0f, 0, 0, 0.0f, 0.0f, 1.0f, 0.5f, 100.0f, 0.0f, 0.0f);
+    }
+
+    REQUIRE (blockPeak (block.data(), static_cast<int> (block.size()))
+             == Catch::Approx (x10::dsp::curves::Tanh::f (0.5f)).margin (0.03f));
 }
 
 TEST_CASE ("velocity-to-drive scales loudness monotonically", "[dsp][voice]")

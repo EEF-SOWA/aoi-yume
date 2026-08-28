@@ -56,13 +56,28 @@ void Voice::retarget(const Sample* sample, int midiNote) noexcept
     if (!active_)
         return;
 
-    // Legato retarget: change pitch/sample reference in place. Deliberately
-    // does not touch phase_, envPhase_, vibratoPhase_, loop state or the ADSR
-    // stage, so the note glides on the currently running envelope instead of
-    // retriggering a fresh attack.
+    // Same-sample legato preserves the current read position and envelope.
+    // A different sample has different bounds and loop metadata, so retaining
+    // the old phase/loop cache could index beyond the replacement buffer.
+    if (sample_ != sample)
+    {
+        phase_ = 0.0;
+        loopStart_ = sample->loopStart;
+        loopEnd_ = sample->loopEnd;
+        loopEnabled_ = sample->loopEnabled && loopEnd_ > loopStart_ + 1;
+    }
+
     sample_ = sample;
     midiNote_ = midiNote;
     playRate_ = computePlayRate (sample, midiNote);
+}
+
+void Voice::retire() noexcept
+{
+    active_ = false;
+    midiNote_ = -1;
+    sample_ = nullptr;
+    envelopeLevel_ = 0.0f;
 }
 
 void Voice::stop() noexcept
@@ -265,7 +280,43 @@ int VoicePool::voiceIndexForNote(int midiNote) const noexcept
 
 void VoicePool::setPolyphony(int numVoices) noexcept
 {
-    polyphony_ = juce::jlimit (1, static_cast<int>(voices_.size()), numVoices);
+    const int newLimit = juce::jlimit (1, static_cast<int>(voices_.size()), numVoices);
+    if (newLimit >= polyphony_)
+    {
+        polyphony_ = newLimit;
+        return;
+    }
+
+    // Slots outside a newly reduced limit are not rendered. Retire them now
+    // so they cannot remain frozen, revive later, or retain MIDI state.
+    for (std::size_t i = static_cast<std::size_t>(newLimit); i < voices_.size(); ++i)
+    {
+        const int note = voices_[i].note();
+        if (note >= 0 && note < 128 && noteToVoice_[static_cast<std::size_t>(note)] == static_cast<int>(i))
+        {
+            noteToVoice_[static_cast<std::size_t>(note)] = -1;
+            pendingRelease_[static_cast<std::size_t>(note)] = false;
+            if (keyHeld_[static_cast<std::size_t>(note)])
+            {
+                keyHeld_[static_cast<std::size_t>(note)] = false;
+                if (heldKeyCount_ > 0)
+                    --heldKeyCount_;
+            }
+        }
+        voices_[i].retire();
+    }
+    for (int note = 0; note < 128; ++note)
+    {
+        const auto noteIndex = static_cast<std::size_t>(note);
+        if (noteToVoice_[noteIndex] < newLimit)
+            continue;
+
+        noteToVoice_[noteIndex] = -1;
+        pendingRelease_[noteIndex] = false;
+    }
+    if (leadVoiceIndex_ >= newLimit)
+        leadVoiceIndex_ = -1;
+    polyphony_ = newLimit;
 }
 
 void VoicePool::setSustainHeld(bool held) noexcept

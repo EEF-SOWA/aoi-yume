@@ -119,7 +119,9 @@ void RomplerProcessor::syncBlockParameters() noexcept
                                                            static_cast<float> (VoicePool::maxVoices)));
     blockParameters_.attackMs = value (ParamIDs::envAttack, 0.0f);
     blockParameters_.decayMs = value (ParamIDs::envDecay, 0.0f);
-    blockParameters_.sustainLevel = value (ParamIDs::envSustain, 100.0f);
+    // APVTS exposes sustain as a user-facing percentage; DSP ADSR expects a
+    // normalized 0..1 level.
+    blockParameters_.sustainLevel = value (ParamIDs::envSustain, 100.0f) / 100.0f;
     blockParameters_.releaseMs = value (ParamIDs::envRelease, 0.0f);
     blockParameters_.pitchBendSemitones = pitchBendSemitones_.load (std::memory_order_relaxed);
     blockParameters_.vibratoDepthCents = modWheelValue_.load (std::memory_order_relaxed) * kMaxVibratoDepthCents;
