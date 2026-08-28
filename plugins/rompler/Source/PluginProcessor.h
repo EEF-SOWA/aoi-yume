@@ -228,21 +228,14 @@ private:
     std::atomic<float> pendingFilterOffsetNormalized_ { 0.5f };
     std::atomic<float> pendingBusCutoffNormalized_ { 1.0f };
     // The audio thread uses each generation as a seqlock: odd while it writes
-    // the snapshot, even when stable. timerCallback() only acknowledges the
-    // exact even generation that it consumed. The observed APVTS value lets
-    // the message thread suppress an obsolete CC write after host automation.
-    std::atomic<float> pendingFilterOffsetObservedNormalized_ { 0.5f };
-    std::atomic<float> pendingBusCutoffObservedNormalized_ { 1.0f };
+    // the snapshot, even when stable. A captured MIDI CC is authoritative
+    // until its deferred APVTS mirror is sent; JUCE's public parameter API has
+    // no atomic compare-and-set against concurrent host automation.
     std::atomic<std::uint64_t> filterOffsetCcGeneration_ { 0 };
     std::atomic<std::uint64_t> filterOffsetMirroredGeneration_ { 0 };
     std::atomic<std::uint64_t> busCutoffCcGeneration_ { 0 };
     std::atomic<std::uint64_t> busCutoffMirroredGeneration_ { 0 };
-    // Timer-thread only. These distinguish APVTS changes made by our previous
-    // mirror from genuine newer host automation when a subsequent CC arrives.
-    float lastMirroredFilterOffsetNormalized_ = 0.0f;
-    float lastMirroredBusCutoffNormalized_ = 1.0f;
-    bool hasMirroredFilterOffset_ = false;
-    bool hasMirroredBusCutoff_ = false;
+    static constexpr int maxControllerMirrorAttempts = 4;
     std::function<void()> beforeControllerMirrorForTesting_;
     std::atomic<int> pendingLatencySamples_ { -1 };
     /** Cap on buffered message-thread note events; see postNote(). */
