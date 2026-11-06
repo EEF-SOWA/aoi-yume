@@ -58,6 +58,33 @@ namespace
         const float attenuationCb = std::round (400.0f * std::log10 (clamped));
         return std::pow (10.0f, attenuationCb * 0.1f / 20.0f);
     }
+
+    // A zone whose decay has landed on a sustain this quiet (-100 dB) has
+    // nothing left to play; retiring it frees the slot instead of holding a
+    // silent voice until note-off.
+    constexpr float kSilentSustain = 1.0e-5f;
+
+    /**
+        Loads a SoundFont envelope into an Adsr.
+
+        The format states the decay time for a full fall: 100 dB for the volume
+        envelope, 100 % for the modulation one. A shallower sustain is reached
+        proportionally sooner, so the stage is shortened by that distance. The
+        volume fall is capped at the 80 dB where Adsr snaps to its target.
+    */
+    void loadEnvelope (x10::dsp::Adsr& envelope, const x10::instrument::Envelope& parameters, bool volume) noexcept
+    {
+        const float sustain = std::clamp (parameters.sustainLevel, 0.0f, 1.0f);
+        const float fall = volume ? std::min (-20.0f * std::log10 (std::max (sustain, 1.0e-5f)), 80.0f) / 100.0f
+                                  : 1.0f - sustain;
+        envelope.setExponentialTails (volume);
+        envelope.setDelaySec (parameters.delaySeconds);
+        envelope.setAttackSec (parameters.attackSeconds);
+        envelope.setHoldSec (parameters.holdSeconds);
+        envelope.setDecaySec (parameters.decaySeconds * fall);
+        envelope.setSustainLevel (sustain);
+        envelope.setReleaseSec (parameters.releaseSeconds);
+    }
 }
 
 float Voice::Drive::curveValue (float driven, int curveId) noexcept
@@ -85,7 +112,8 @@ float Voice::Drive::process (float x, int curveId, float blend, float gain) noex
     if (blend <= 0.0f || ! std::isfinite (gain) || gain <= 0.0f)
         return x;
 
-    if (curveId != lastCurveId_)
+    const bool curveChanged = curveId != lastCurveId_;
+    if (curveChanged)
     {
         // The cached F1 belongs to the curve that produced it, so entering a
         // different curve with that value would be a mismatched antiderivative.
@@ -98,9 +126,24 @@ float Voice::Drive::process (float x, int curveId, float blend, float gain) noex
         lastCurveId_ = curveId;
     }
 
+    std::uint32_t gainBits = 0;
+    static_assert (sizeof (gainBits) == sizeof (gain), "expected 32-bit float");
+    std::memcpy (&gainBits, &gain, sizeof (gainBits));
+    if (curveChanged || gainBits != lastGainBits_)
+    {
+        // Dividing by the gain, as before, made every curve quieter the harder
+        // it was driven. Matching the level at a reference instead keeps a
+        // signal near kReferenceLevel where it was and lets more drive mean
+        // more harmonics. Every curve is positive for positive input, so the
+        // reference value is never zero.
+        const float reference = directValue (gain * kReferenceLevel, curveId);
+        makeup_ = reference > 0.0f ? kReferenceLevel / reference : 1.0f;
+        lastGainBits_ = gainBits;
+    }
+
     const float driven = gain * x;
     const float coloured = (antialias_ ? curveValue (driven, curveId)
-                                       : directValue (driven, curveId)) / gain;
+                                       : directValue (driven, curveId)) * makeup_;
     return x + blend * (coloured - x);
 }
 
@@ -110,157 +153,7 @@ void Voice::Drive::reset() noexcept
     tube_.reset();
     transformer_.reset();
     lastCurveId_ = -1;
-}
-
-void Voice::VolumeEnvelope::reset (const x10::instrument::Envelope& parameters) noexcept
-{
-    parameters_ = parameters;
-    level_ = 0.0f;
-    increment_ = 0.0f;
-    samplesRemaining_ = 0;
-    stage_ = Stage::Delay;
-    if (sampleRate_ > 0)
-        enter (Stage::Delay);
-}
-
-void Voice::VolumeEnvelope::setParameters (const x10::instrument::Envelope& parameters) noexcept
-{
-    parameters_ = parameters;
-}
-
-int Voice::VolumeEnvelope::durationSamples (float seconds) const noexcept
-{
-    if (!std::isfinite (seconds) || seconds <= 0.0f || sampleRate_ <= 0)
-        return 0;
-    return std::max (0, juce::roundToInt (seconds * static_cast<float> (sampleRate_)));
-}
-
-void Voice::VolumeEnvelope::enter (Stage stage) noexcept
-{
-    stage_ = stage;
-    increment_ = 0.0f;
-
-    switch (stage_)
-    {
-        case Stage::Delay:
-            level_ = 0.0f;
-            samplesRemaining_ = durationSamples (parameters_.delaySeconds);
-            break;
-        case Stage::Attack:
-            samplesRemaining_ = durationSamples (parameters_.attackSeconds);
-            increment_ = samplesRemaining_ > 0 ? (1.0f - level_) / static_cast<float> (samplesRemaining_) : 0.0f;
-            break;
-        case Stage::Hold:
-            level_ = 1.0f;
-            samplesRemaining_ = durationSamples (parameters_.holdSeconds);
-            break;
-        case Stage::Decay:
-        {
-            const float sustain = std::clamp (parameters_.sustainLevel, 0.0f, 1.0f);
-            samplesRemaining_ = durationSamples (parameters_.decaySeconds);
-            increment_ = samplesRemaining_ > 0 ? (sustain - level_) / static_cast<float> (samplesRemaining_) : 0.0f;
-            break;
-        }
-        case Stage::Sustain:
-            level_ = std::clamp (parameters_.sustainLevel, 0.0f, 1.0f);
-            samplesRemaining_ = 0;
-            // A zone that decays to silence (sustain attenuation at maximum) is
-            // finished: retiring here frees the slot instead of holding a
-            // permanently silent voice until note-off.
-            if (level_ <= 0.0f)
-                enter (Stage::Idle);
-            break;
-        case Stage::Release:
-            samplesRemaining_ = durationSamples (releaseSeconds_);
-            increment_ = samplesRemaining_ > 0 ? -level_ / static_cast<float> (samplesRemaining_) : 0.0f;
-            break;
-        case Stage::Idle:
-            level_ = 0.0f;
-            samplesRemaining_ = 0;
-            break;
-    }
-}
-
-void Voice::VolumeEnvelope::startRelease (float seconds) noexcept
-{
-    if (stage_ == Stage::Idle || stage_ == Stage::Release)
-        return;
-
-    releaseSeconds_ = seconds;
-    enter (Stage::Release);
-}
-
-void Voice::VolumeEnvelope::prepare (int sampleRate) noexcept
-{
-    const int safeRate = std::max (1, sampleRate);
-    if (sampleRate_ == safeRate)
-        return;
-
-    sampleRate_ = safeRate;
-    // The envelope is configured before a voice reaches render().  Re-entering
-    // its current stage here turns its time value into source-rate samples once,
-    // without any allocation or a per-block reset.
-    enter (stage_);
-}
-
-float Voice::VolumeEnvelope::tick() noexcept
-{
-    if (stage_ == Stage::Idle)
-        return 0.0f;
-
-    switch (stage_)
-    {
-        case Stage::Delay:
-            if (samplesRemaining_-- > 0)
-                return 0.0f;
-            enter (Stage::Attack);
-            return level_;
-        case Stage::Attack:
-            if (samplesRemaining_ <= 0)
-            {
-                level_ = 1.0f;
-                enter (Stage::Hold);
-                return level_;
-            }
-            level_ += increment_;
-            if (--samplesRemaining_ == 0)
-            {
-                level_ = 1.0f;
-                enter (Stage::Hold);
-            }
-            return level_;
-        case Stage::Hold:
-            if (samplesRemaining_-- > 0)
-                return level_;
-            enter (Stage::Decay);
-            return level_;
-        case Stage::Decay:
-            if (samplesRemaining_ <= 0)
-            {
-                enter (Stage::Sustain);
-                return level_;
-            }
-            level_ += increment_;
-            if (--samplesRemaining_ == 0)
-                enter (Stage::Sustain);
-            return level_;
-        case Stage::Sustain:
-            return level_;
-        case Stage::Release:
-            if (samplesRemaining_ <= 0)
-            {
-                enter (Stage::Idle);
-                return 0.0f;
-            }
-            level_ += increment_;
-            if (--samplesRemaining_ == 0)
-                enter (Stage::Idle);
-            return level_;
-        case Stage::Idle:
-            return 0.0f;
-    }
-
-    return 0.0f;
+    lastGainBits_ = 0;
 }
 
 double Voice::computePlayRate(const Sample* sample, int midiNote) const noexcept
@@ -269,6 +162,12 @@ double Voice::computePlayRate(const Sample* sample, int midiNote) const noexcept
         * static_cast<double> (sample->scaleTuningCentsPerKey) / 100.0
         + static_cast<double> (sample->tuneCents) / 100.0;
     return std::pow (2.0, semitones / 12.0);
+}
+
+Voice::Voice()
+{
+    // SoundFont release is linear in dB, so the global ADSR's tail follows that curve.
+    adsr_.setExponentialTails (true);
 }
 
 Voice::~Voice()
@@ -309,19 +208,25 @@ void Voice::bindModulation (const Sample* sample) noexcept
 
     // A voice that has been modulated and then lands on an unmodulated zone
     // must not keep running the old envelope, so the idle case resets too.
-    modulationEnvelope_.reset (modulationActive_ ? sample->modulationEnvelope
-                                                 : x10::instrument::Envelope {});
+    modulationEnvelope_.reset();
+    if (modulationActive_)
+    {
+        loadEnvelope (modulationEnvelope_, sample->modulationEnvelope, false);
+        modulationEnvelope_.noteOn();
+    }
 }
 
 void Voice::start(const Sample* sample, int midiNote, float velocity,
                   const SF2Loader* sampleOwner) noexcept
 {
     bindSample (sample, sampleOwner);
-    velocity_ = velocity;
-    velocityGain_ = velocityGainFor (velocity);
+    // genVelocity fixes what the zone sounds at; the key stays the played one
+    // so note-off still finds this voice.
+    velocity_ = sample->velocityOverride >= 0 ? static_cast<float> (sample->velocityOverride) / 127.0f
+                                              : velocity;
+    velocityGain_ = velocityGainFor (velocity_);
     midiNote_ = midiNote;
     phase_ = 0.0;
-    envPhase_ = 0.0f;
     envelopeLevel_ = 0.0f;
     vibratoPhase_ = 0.0;
     active_ = true;
@@ -332,7 +237,9 @@ void Voice::start(const Sample* sample, int midiNote, float velocity,
                                  -std::clamp (std::isfinite (sample->attenuationDb)
                                                   ? sample->attenuationDb : 0.0f,
                                               0.0f, 144.0f) / 20.0f);
-    volumeEnvelope_.reset (sample->volumeEnvelope);
+    loadEnvelope (zoneEnvelope_, sample->volumeEnvelope, true);
+    zoneEnvelope_.reset();
+    zoneEnvelope_.noteOn();
     bindModulation (sample);
     zoneReleaseMs_ = std::isfinite (sample->volumeEnvelope.releaseSeconds)
         ? std::max (0.0f, sample->volumeEnvelope.releaseSeconds * 1000.0f)
@@ -345,13 +252,15 @@ void Voice::start(const Sample* sample, int midiNote, float velocity,
     loopStart_ = sample->loopStart;
     loopEnd_   = sample->loopEnd;
     loopEnabled_ = sample->loopEnabled && loopEnd_ > loopStart_ + 1;
+    loopInRelease_ = sample->loopInRelease;
     hasLoopWrapped_ = false;
 
     // Pitch: the sample is recorded at rootKey. A note played N semitones above
     // rootKey must advance N semitones faster (pitch ratio 2^(N/12)); the
     // region's per-key scale (usually 100 cents/key) and constant tune offset
-    // are folded in so a scale of 0 pins every note to the root pitch.
-    playRate_ = computePlayRate (sample, midiNote);
+    // are folded in so a scale of 0 pins every note to the root pitch. A
+    // genKeynum zone sounds its fixed key whatever was played.
+    playRate_ = computePlayRate (sample, sample->keyOverride >= 0 ? sample->keyOverride : midiNote);
 
     adsr_.noteOn();
 }
@@ -370,17 +279,20 @@ void Voice::retarget(const Sample* sample, int midiNote, const SF2Loader* sample
         loopStart_ = sample->loopStart;
         loopEnd_ = sample->loopEnd;
         loopEnabled_ = sample->loopEnabled && loopEnd_ > loopStart_ + 1;
+        loopInRelease_ = sample->loopInRelease;
         hasLoopWrapped_ = false;
     }
 
     bindSample (sample, sampleOwner);
     midiNote_ = midiNote;
-    playRate_ = computePlayRate (sample, midiNote);
+    playRate_ = computePlayRate (sample, sample->keyOverride >= 0 ? sample->keyOverride : midiNote);
     attenuationGain_ = std::pow (10.0f,
                                  -std::clamp (std::isfinite (sample->attenuationDb)
                                                   ? sample->attenuationDb : 0.0f,
                                               0.0f, 144.0f) / 20.0f);
-    volumeEnvelope_.setParameters (sample->volumeEnvelope);
+    // The setters re-time the running stage, so the envelope carries on from
+    // its current level with the new zone's values.
+    loadEnvelope (zoneEnvelope_, sample->volumeEnvelope, true);
     // A legato move onto a different zone has to take that zone's modulation
     // with it, whether it means starting the envelope fresh or dropping back to
     // the unmodulated path. Restart rather than setParameters: a zone change is
@@ -407,6 +319,9 @@ void Voice::stop() noexcept
     if (!active_)
         return;
     adsr_.noteOff();
+    // The filter and pitch sweep close on their own release; the volume tail
+    // is adsr_'s, with the zone release folded in as its floor.
+    modulationEnvelope_.noteOff();
 }
 
 void Voice::choke() noexcept
@@ -417,16 +332,17 @@ void Voice::choke() noexcept
     // The SoundFont release is the instrument's own fade for this zone, which
     // is exactly the length a choke wants: short enough that the new note is
     // not doubled, long enough that cutting mid-waveform cannot click.
-    volumeEnvelope_.startRelease (juce::jlimit (0.0005f, 0.02f, zoneReleaseMs_ * 0.001f));
+    zoneEnvelope_.setReleaseSec (juce::jlimit (0.0005f, 0.02f, zoneReleaseMs_ * 0.001f));
+    zoneEnvelope_.noteOff();
 }
 
 bool Voice::isReleasing() const noexcept
 {
     return active_ && (adsr_.stage() == x10::dsp::Adsr::Stage::Release
-                       || volumeEnvelope_.isReleasing());
+                       || zoneEnvelope_.stage() == x10::dsp::Adsr::Stage::Release);
 }
 
-void Voice::render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
+void Voice::render(float* output, int numSamples, int hostSampleRate, float driveAmount, float velToDrive,
                     int curveId, int filterRouting, float filterOffsetCents,
                     float attackMs, float decayMs, float sustainLevel, float releaseMs,
                     float pitchBendSemitones, float vibratoDepthCents,
@@ -452,15 +368,15 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
         filter_.prepare (static_cast<double> (hostSampleRate));
         filterSampleRate_ = hostSampleRate;
         filterNeedsPrepare_ = false;
-        // Prepare the envelope only on rate changes, not per block: prepare()
+        // Prepare the envelopes only on rate changes, not per block: prepare()
         // recomputes the current stage's increment, and doing that mid-Decay or
         // mid-Release every block would restart the ramp from the current
         // level, stretching what should be a fixed-time fade indefinitely.
+        // start() arms this flag, so a fresh note is prepared before its first tick.
         adsr_.prepare (static_cast<double> (hostSampleRate));
+        zoneEnvelope_.prepare (static_cast<double> (hostSampleRate));
+        modulationEnvelope_.prepare (static_cast<double> (hostSampleRate));
     }
-    volumeEnvelope_.prepare (hostSampleRate);
-    if (modulationActive_)
-        modulationEnvelope_.prepare (hostSampleRate);
 
     std::uint32_t filterOffsetBits = 0;
     static_assert (sizeof (filterOffsetBits) == sizeof (filterOffsetCents),
@@ -511,50 +427,39 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
     const float* sampleData = sample_->data.data();
     const auto sampleCount = static_cast<std::int64_t>(sample_->data.size());
 
-    // Velocity shapes the drive amount: velToDriveDb at 0% is neutral, +100%
-    // makes hard hits drive harder and -100% does the inverse. This is an
-    // additional dB offset centred so a velocity of 127 (1.0) is the reference.
-    const float velDriveDb = driveDb + velToDriveDb * (velocity_ - 1.0f);
+    // Drive: velocity scales the knob amount (1.0 is the reference), and the
+    // result is both the blend and, as kMaxDriveDb * drive, the gain into the
+    // curve. See the mapping on Voice::render in Sampler.h.
+    const float velDrive = std::clamp (driveAmount * (1.0f + velToDrive * (velocity_ - 1.0f)), 0.0f, 1.0f);
     if (driveNeedsReset_)
     {
-        driveDbSmooth_.reset (static_cast<double> (hostSampleRate), 0.005);
-        driveDbSmooth_.setCurrentAndTargetValue (velDriveDb);
+        driveSmooth_.reset (static_cast<double> (hostSampleRate), 0.005);
+        driveSmooth_.setCurrentAndTargetValue (velDrive);
         driveNeedsReset_ = false;
     }
-    driveDbSmooth_.setTargetValue (velDriveDb);
+    driveSmooth_.setTargetValue (velDrive);
 
-    const bool driveIsSmoothing = driveDbSmooth_.isSmoothing();
-    const float steadyDriveDb = driveDbSmooth_.getCurrentValue();
-    const auto driveBlendForDb = [] (float dbValue) noexcept
-    {
-        const float position = std::clamp (std::abs (dbValue), 0.0f, 1.0f);
-        return position * position * (3.0f - 2.0f * position);
-    };
+    const bool driveIsSmoothing = driveSmooth_.isSmoothing();
+    const float steadyDrive = driveSmooth_.getCurrentValue();
     if (! driveIsSmoothing)
     {
-        std::uint32_t driveDbBits = 0;
-        static_assert (sizeof (driveDbBits) == sizeof (steadyDriveDb),
-                       "expected 32-bit float");
-        std::memcpy (&driveDbBits, &steadyDriveDb, sizeof (driveDbBits));
-        if (! steadyDriveCacheValid_ || steadyDriveDbBits_ != driveDbBits)
+        std::uint32_t driveBits = 0;
+        static_assert (sizeof (driveBits) == sizeof (steadyDrive), "expected 32-bit float");
+        std::memcpy (&driveBits, &steadyDrive, sizeof (driveBits));
+        if (! steadyDriveCacheValid_ || steadyDriveBits_ != driveBits)
         {
-            steadyDriveDbBits_ = driveDbBits;
-            steadyDriveBlend_ = driveBlendForDb (steadyDriveDb);
-            steadyDriveGain_ = steadyDriveBlend_ > 0.0f
-                ? std::pow (10.0f, steadyDriveDb / 20.0f)
-                : 1.0f;
+            steadyDriveBits_ = driveBits;
+            steadyDriveGain_ = std::pow (10.0f, kMaxDriveDb * steadyDrive / 20.0f);
             steadyDriveCacheValid_ = true;
         }
     }
-    const float steadyDriveBlend = driveIsSmoothing ? 0.0f : steadyDriveBlend_;
-    const float steadyDriveGain = driveIsSmoothing ? 1.0f : steadyDriveGain_;
 
     // Loop points as sample-frame indices into sampleData. While looping, phase_
     // wraps from loopEnd_ back to loopStart_ so sustained notes never run off
-    // the end of the sample; during Release the loop is ignored and the tail
-    // plays out so the ADSR release has real data to fade.
+    // the end of the sample. A mode-3 zone stops looping in Release and plays
+    // its tail out; a mode-1 zone keeps looping so the fade has signal under it.
     const bool inRelease = adsr_.stage() == x10::dsp::Adsr::Stage::Release;
-    const bool looping = loopEnabled_ && !inRelease;
+    const bool looping = loopEnabled_ && (!inRelease || loopInRelease_);
     const auto loopStart = static_cast<std::int64_t>(loopStart_);
     const auto loopEnd = static_cast<std::int64_t>(loopEnd_);
 
@@ -574,10 +479,13 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
     for (int i = 0; i < numSamples; ++i)
     {
         const float globalEnv = adsr_.tick();
-        const float zoneEnv = volumeEnvelope_.tick();
+        const float zoneEnv = zoneEnvelope_.tick();
         const float env = globalEnv * zoneEnv;
         envelopeLevel_ = env;
-        if (!adsr_.isActive() || !volumeEnvelope_.isActive())
+        const bool zoneFinished = ! zoneEnvelope_.isActive()
+            || (zoneEnvelope_.stage() == x10::dsp::Adsr::Stage::Sustain
+                && zoneEnvelope_.currentLevel() < kSilentSustain);
+        if (!adsr_.isActive() || zoneFinished)
         {
             active_ = false;
             detachSample();
@@ -708,19 +616,14 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
         if (filterRouting == 0) // Pre: filter before drive
             sample = filter_.process (sample);
 
-        // Apply nonlinear drive based on curve ID
-        const float currentDriveDb = driveIsSmoothing
-            ? driveDbSmooth_.getNextValue()
-            : steadyDriveDb;
-        const float driveBlend = driveIsSmoothing
-            ? driveBlendForDb (currentDriveDb)
-            : steadyDriveBlend;
-        if (driveBlend > 0.0f)
+        // Saturate, level-match and blend by the amount: drive 0 is untouched.
+        const float drive = driveIsSmoothing ? driveSmooth_.getNextValue() : steadyDrive;
+        if (drive > 0.0f)
         {
             const float driveGain = driveIsSmoothing
-                ? std::pow (10.0f, currentDriveDb / 20.0f)
-                : steadyDriveGain;
-            sample = drive_.process (sample, curveId, driveBlend, driveGain);
+                ? std::pow (10.0f, kMaxDriveDb * drive / 20.0f)
+                : steadyDriveGain_;
+            sample = drive_.process (sample, curveId, drive, driveGain);
         }
 
         if (filterRouting != 0) // Post: filter after drive
@@ -741,8 +644,6 @@ void Voice::render(float* output, int numSamples, int hostSampleRate, float driv
             phase_ -= static_cast<double>(loopEnd - loopStart);
             hasLoopWrapped_ = true;
         }
-
-        envPhase_ += 1.0f / static_cast<float>(hostSampleRate);
     }
 }
 
@@ -1031,17 +932,6 @@ void VoicePool::stopAll() noexcept
     leadVoiceIndex_ = -1;
 }
 
-void VoicePool::setBankTokenForNote(int midiNote, const BankToken& token) noexcept
-{
-    if (midiNote < 0 || midiNote >= 128)
-        return;
-
-    const auto limit = std::min (static_cast<std::size_t> (polyphony_), voices_.size());
-    for (std::size_t index = 0; index < limit; ++index)
-        if (voices_[index].isActive() && voices_[index].note() == midiNote)
-            voices_[index].setBankToken (token);
-}
-
 Voice* VoicePool::findFreeVoice() noexcept
 {
     const auto limit = std::min (static_cast<std::size_t>(polyphony_), voices_.size());
@@ -1103,7 +993,7 @@ bool VoicePool::isProtectedFromStealing(std::size_t voiceIndex) const noexcept
     return note >= 0 && note < 128 && keyHeld_[static_cast<std::size_t>(note)];
 }
 
-void VoicePool::render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
+void VoicePool::render(float* output, int numSamples, int hostSampleRate, float driveAmount, float velToDrive,
                         int curveId, int filterRouting, float filterOffsetCents,
                         float attackMs, float decayMs, float sustainLevel, float releaseMs,
                         float pitchBendSemitones, float vibratoDepthCents) noexcept
@@ -1114,7 +1004,7 @@ void VoicePool::render(float* output, int numSamples, int hostSampleRate, float 
     for (std::size_t i = 0; i < limit; ++i)
         if (voices_[i].isActive())
         {
-            voices_[i].render(output, numSamples, hostSampleRate, driveDb, velToDriveDb,
+            voices_[i].render(output, numSamples, hostSampleRate, driveAmount, velToDrive,
                               curveId, filterRouting, filterOffsetCents,
                               attackMs, decayMs, sustainLevel, releaseMs,
                               pitchBendSemitones, vibratoDepthCents, *interpolator_);
@@ -1140,7 +1030,7 @@ VoicePool::StereoGains VoicePool::stereoGainsForVoice (std::size_t voiceIndex, f
 }
 
 void VoicePool::renderStereo(float* outputLeft, float* outputRight, int numSamples,
-                             int hostSampleRate, float driveDb, float velToDriveDb,
+                             int hostSampleRate, float driveAmount, float velToDrive,
                              int curveId, int filterRouting, float filterOffsetCents,
                              float attackMs, float decayMs, float sustainLevel, float releaseMs,
                              float pitchBendSemitones, float vibratoDepthCents,
@@ -1158,7 +1048,7 @@ void VoicePool::renderStereo(float* outputLeft, float* outputRight, int numSampl
         || stereoScratch_.size() < static_cast<std::size_t> (numSamples)
         || ! std::isfinite (stereoWidth))
     {
-        render (outputLeft, numSamples, hostSampleRate, driveDb, velToDriveDb,
+        render (outputLeft, numSamples, hostSampleRate, driveAmount, velToDrive,
                 curveId, filterRouting, filterOffsetCents,
                 attackMs, decayMs, sustainLevel, releaseMs,
                 pitchBendSemitones, vibratoDepthCents);
@@ -1176,7 +1066,7 @@ void VoicePool::renderStereo(float* outputLeft, float* outputRight, int numSampl
         {
             auto* scratch = stereoScratch_.data();
             std::fill (scratch, scratch + numSamples, 0.0f);
-            voices_[i].render (scratch, numSamples, hostSampleRate, driveDb, velToDriveDb,
+            voices_[i].render (scratch, numSamples, hostSampleRate, driveAmount, velToDrive,
                                curveId, filterRouting, filterOffsetCents,
                                attackMs, decayMs, sustainLevel, releaseMs,
                                pitchBendSemitones, vibratoDepthCents, *interpolator_);

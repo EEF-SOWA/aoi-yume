@@ -19,13 +19,6 @@
 namespace aod
 {
 
-enum class PresetApplyStatus
-{
-    applied,
-    soundFontMissing,
-    soundFontLoadFailed
-};
-
 class RomplerProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
@@ -78,17 +71,8 @@ public:
     {
         return voicePool_ ? voicePool_->activeVoiceCount() : 0;
     }
-    /** Test-only: observe loader reuse and generation changes across prepares. */
-    [[nodiscard]] const SF2Loader* getBankLoaderForTesting (int bankSlot) const noexcept
-    {
-        return bankSlot >= 0 && bankSlot < maxBanks
-            ? sf2Loaders_[static_cast<std::size_t> (bankSlot)].get() : nullptr;
-    }
-    [[nodiscard]] std::uint32_t getBankGenerationForTesting (int bankSlot) const noexcept
-    {
-        return bankSlot >= 0 && bankSlot < maxBanks
-            ? bankGeneration_[static_cast<std::size_t> (bankSlot)].load (std::memory_order_relaxed) : 0;
-    }
+    /** Test-only: observe loader reuse across prepares. */
+    [[nodiscard]] const SF2Loader* getBankLoaderForTesting() const noexcept { return loader_.get(); }
     /**
         Test-only seam for interleaving a new MIDI CC after timerCallback()
         snapshots a controller mailbox but before it touches APVTS.
@@ -105,8 +89,6 @@ public:
     enum class ApplyStatus { ok, soundFontMissing, soundFontLoadFailed };
     [[nodiscard]] ApplyStatus applyPreset (const PresetDocument& document, const juce::File& resolvedSoundFont);
     [[nodiscard]] ApplyStatus applyPreset (const PresetDocument& document);
-    void requestQuickSlot (int slot) noexcept;
-    std::function<void (int)> onQuickSlotRequested;
 
     /** Peak magnitude of the most recently rendered block, for the UI meter. */
     [[nodiscard]] float getLastPeak() const noexcept { return lastPeak_.load (std::memory_order_relaxed); }
@@ -136,35 +118,21 @@ public:
         Safe to call from the message thread only: it allocates and does file
         I/O. processBlock() picks up the new bank through a released/acquired
         atomic pointer swap, never touching the old loader while the audio
-        thread might still be reading it.
+        thread might still be reading it. False when the file is not a bank
+        this plugin can read; the current bank then stays.
     */
-    void loadSoundFont (const juce::File& file);
+    bool loadSoundFont (const juce::File& file);
 
-    /** Loads a SoundFont into a specific bank slot (0..maxBanks-1). */
-    void loadSoundFont (const juce::File& file, int bankSlot);
-
-    /** Removes the SoundFont loaded in the given bank slot. */
-    void removeBank (int bankSlot);
-
-    /** Switches the active bank slot, updating activeLoader_ for the audio thread. */
-    void switchBank (int bankSlot);
-
-    [[nodiscard]] static constexpr int getMaxBanks() noexcept { return maxBanks; }
     [[nodiscard]] static juce::String canonicalBundledSoundFontFileName (const juce::String& fileName);
-    [[nodiscard]] int getActiveBankSlot() const noexcept { return activeBankSlot_.load (std::memory_order_relaxed); }
-    [[nodiscard]] bool isBankLoaded (int bankSlot) const noexcept;
-    [[nodiscard]] juce::String getBankName (int bankSlot) const noexcept
-    {
-        return juce::File (bankNames_[static_cast<std::size_t> (bankSlot)]).getFileNameWithoutExtension();
-    }
-    [[nodiscard]] const juce::String& getBankPath (int bankSlot) const noexcept { return bankNames_[static_cast<std::size_t> (bankSlot)]; }
+    [[nodiscard]] bool isBankLoaded() const noexcept { return loader_ != nullptr; }
+    [[nodiscard]] const juce::String& getBankPath() const noexcept { return bankPath_; }
 
     /**
         Loads the SoundFont bundled inside the plugin bundle's Contents/Resources
         directory, if one is present. Offered from the message-thread drain that
         services work deferred out of prepareToPlay(), so the plugin starts
-        already usable without a manual Load step. No-op when slot 0 already
-        holds a bank (e.g. a session restored between prepare and the drain) or
+        already usable without a manual Load step. No-op when a bank is
+        already loaded (e.g. a session restored between prepare and the drain) or
         when the bundle has no .sf2 resource (release builds without the
         bundled font, the ui_shot tool, the standalone build, or local dev).
     */
@@ -172,8 +140,7 @@ public:
 
     [[nodiscard]] juce::String getLoadedFileName() const noexcept
     {
-        const int slot = activeBankSlot_.load (std::memory_order_relaxed);
-        return getBankName (slot);
+        return juce::File (bankPath_).getFileNameWithoutExtension();
     }
 
     [[nodiscard]] int getPresetCount() const noexcept;
@@ -196,12 +163,6 @@ public:
         sample-accurate and allocation-free on the audio thread.
     */
     void postNote (int note, bool on, int velocity = 100);
-
-    /**
-        Returns and clears whether a UI-note queue overflow was recovered on
-        the audio thread. Call from the message thread to show non-modal UI.
-    */
-    [[nodiscard]] bool consumeUiNoteQueueOverflow() noexcept;
 
     // ------------------------------------------------------------------
     // MIDI performance controls (pitch wheel, mod wheel / vibrato, sustain,
@@ -227,10 +188,6 @@ public:
     {
         return modWheelValue_.load (std::memory_order_relaxed);
     }
-    [[nodiscard]] bool isSustainHeld() const noexcept
-    {
-        return sustainHeld_.load (std::memory_order_relaxed);
-    }
     [[nodiscard]] bool isLegatoEnabled() const noexcept
     {
         return legatoEnabled_.load (std::memory_order_relaxed);
@@ -251,7 +208,6 @@ private:
         mirrorFilterOffset = 1u << 0,
         mirrorBusCutoff = 1u << 1,
         mirrorLatency = 1u << 2,
-        quickSlot = 1u << 3,
         mirrorLegato = 1u << 4,
         reloadBanksForRate = 1u << 5,
         offerBundledFont = 1u << 6
@@ -263,10 +219,9 @@ private:
 
     /**
         Message-thread drain for the bank work prepareToPlay() cannot do on
-        its own thread: re-decode every loaded bank whose loader is still at
-        the previous host rate, then offer the bundled SoundFont. The flag
-        re-arms on every prepare, so the loop converges all slots to the most
-        recently requested rate.
+        its own thread: re-decode the bank if its loader is still at the
+        previous host rate, then offer the bundled SoundFont. The flag re-arms
+        on every prepare, so it converges to the most recently requested rate.
     */
     void reloadBanksForPreparedRate();
 
@@ -276,8 +231,12 @@ private:
     void drainRetiredLoaders() noexcept;
     void queueAsyncFlag (unsigned int flag) noexcept;
     void mirrorNormalizedParameter (const char* parameterId, float normalizedValue);
+    /** One deferred CC -> APVTS mirror, reading the seqlock described below. */
+    void mirrorController (std::atomic<std::uint64_t>& ccGeneration,
+                           std::atomic<std::uint64_t>& mirroredGeneration,
+                           std::atomic<float>& pendingNormalized,
+                           unsigned int flag, const char* parameterId);
     std::atomic<unsigned int> pendingAsyncFlags_ { 0 };
-    std::atomic<int> pendingQuickSlot_ { 0 };
     std::atomic<int> pendingBankReloadRate_ { 0 };
     std::atomic<float> pendingFilterOffsetNormalized_ { 0.5f };
     std::atomic<float> pendingBusCutoffNormalized_ { 1.0f };
@@ -305,9 +264,9 @@ private:
     };
     struct BlockParameters
     {
-        float driveDb = 0.0f;
+        float driveAmount = 0.0f;
         int curveId = 0;
-        float velToDriveDb = 0.0f;
+        float velToDrive = 0.0f;
         int filterRouting = 0;
         float filterOffsetCents = 0.0f;
         int polyphony = VoicePool::maxVoices;
@@ -342,11 +301,11 @@ private:
         float outputGain = 1.0f;
     };
 
-    void dispatchMidiMessage (const juce::MidiMessage&, const SF2Loader&) noexcept;
-    void dispatchUiNote (const UiNoteEvent&, const SF2Loader&) noexcept;
+    /** @p loader may be null while the active slot is empty: note-ons are dropped, everything else still applies. */
+    void dispatchMidiMessage (const juce::MidiMessage&, const SF2Loader* loader) noexcept;
+    void dispatchUiNote (const UiNoteEvent&, const SF2Loader* loader) noexcept;
     void renderRange (juce::AudioBuffer<float>&, int start, int count) noexcept;
     void syncBlockParameters() noexcept;
-    static constexpr int maxBanks = 4;
     /** Total pitch-wheel swing in each direction, per the design spec. */
     static constexpr float kPitchBendRangeSemitones = 2.0f;
     /** Vibrato depth at full mod-wheel deflection (CC1 = 127). */
@@ -354,18 +313,14 @@ private:
 
     juce::AudioProcessorValueTreeState apvts_;
 
-    // Multi-bank SoundFont storage. Each slot holds its own SF2Loader.
-    // activeLoader_ always points to the active slot's loader for the audio thread.
-    std::array<std::shared_ptr<const SF2Loader>, maxBanks> sf2Loaders_;
-    std::array<juce::String, maxBanks> bankNames_;
-    std::atomic<int> activeBankSlot_ { 0 };
+    // The loaded bank and where it came from. The path can outlive the loader
+    // when a restored session names a file that is not there right now.
+    // activeLoader_ is the same loader, for the audio thread.
+    std::shared_ptr<const SF2Loader> loader_;
+    juce::String bankPath_;
     std::atomic<const SF2Loader*> activeLoader_ { nullptr };
     std::atomic<std::uint32_t> audioBlocksInFlight_ { 0 };
     std::vector<std::shared_ptr<const SF2Loader>> retiredLoaders_;
-
-    // Bank generation counters: incremented on each successful loadSoundFont()
-    std::array<std::atomic<std::uint32_t>, maxBanks> bankGeneration_ {};
-    std::array<std::uint64_t, maxBanks> bankFileHash_ {};
 
     std::unique_ptr<VoicePool> voicePool_;
     BusProcessor busProcessor_;
@@ -381,16 +336,13 @@ private:
     std::atomic<std::uint64_t> activeNotesLo_ { 0 };
     std::atomic<std::uint64_t> activeNotesHi_ { 0 };
 
-    /** Set once the bundled font has been offered up; see loadBundledSoundFont().
-        Written by releaseResources() on the host's teardown thread and by the
-        message-thread drain, so it stays atomic. */
+    /** Set once the bundled font has been offered up; see loadBundledSoundFont(). */
     std::atomic<bool> bundledFontLoaded_ { false };
 
     // Message-thread -> audio-thread note events. Bounded and lock-free; if
     // the host is not running we drop rather than grow unbounded.
     SpscQueue<UiNoteEvent, maxQueuedNotes + 1> noteQueue_;
     std::atomic<bool> noteQueueOverflowed_ { false };
-    std::atomic<bool> uiNoteQueueOverflowDiagnostic_ { false };
 
     // Shared MIDI-performance state (see the postXxx()/getXxx() block above).
     // Written by processBlock() from host MIDI, and by the UI wheel widgets

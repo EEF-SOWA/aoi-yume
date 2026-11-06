@@ -19,7 +19,9 @@ using namespace x10::test;
 /** 12% is the character-drive operating point the CPU matrix and earlier
     benches use, and it puts a full-scale sample at the gate's own amplitude. */
 constexpr float kDrivePercent = 12.0f;
-const float kDriveGain = std::pow (10.0f, kDrivePercent / 20.0f);
+constexpr float kDriveAmount = kDrivePercent / 100.0f;
+const float kDriveGain = std::pow (10.0f, aod::Voice::kMaxDriveDb * kDriveAmount / 20.0f);
+constexpr float kReference = aod::Voice::Drive::kReferenceLevel;
 
 /** The input amplitude that makes the curve see the gate's operating point. */
 const float kToneAmplitude = kGateAmplitude / kDriveGain;
@@ -44,8 +46,12 @@ template <x10::dsp::Curve C>
 struct DirectDrive
 {
     float gain = 1.0f;
+    float blend = 1.0f;
 
-    [[nodiscard]] float process (float x) const noexcept { return C::f (gain * x) / gain; }
+    [[nodiscard]] float process (float x) const noexcept
+    {
+        return x + blend * (C::f (gain * x) * kReference / C::f (gain * kReference) - x);
+    }
     void reset() noexcept {}
 };
 
@@ -82,7 +88,7 @@ TEST_CASE ("the voice drive reproduces the direct curve when antialiasing is off
         for (int step = -200; step <= 200; ++step)
         {
             const float x = static_cast<float> (step) * 0.01f;
-            const float expected = curveFunction (kDriveGain * x) / kDriveGain;
+            const float expected = curveFunction (kDriveGain * x) * kReference / curveFunction (kDriveGain * kReference);
             const float actual = drive.process (x, curveId, 1.0f, kDriveGain);
             REQUIRE (std::abs (actual - expected) < 1.0e-6f);
         }
@@ -147,8 +153,9 @@ TEST_CASE ("the rendered voice drive matches the direct curve", "[dsp][voice][ad
 {
     // End to end through the voice: the drive stage is the only nonlinearity, so
     // its alias floor should read the same as the same curve applied directly.
+    const auto pcm = binCentredSine (kFftSize, kGateToneBin, 1.0f);
     aod::Sample sample;
-    sample.data = binCentredSine (kFftSize, kGateToneBin, 1.0f);
+    sample.data = pcm;
     sample.sampleRate = static_cast<int> (kSampleRate);
     sample.rootKey = 60.0f;
     // Fully immediate stages keep the window exactly periodic; a zone attack ramp
@@ -170,9 +177,9 @@ TEST_CASE ("the rendered voice drive matches the direct curve", "[dsp][voice][ad
     // dry output instead of the raw sample. Comparing against the raw sample
     // would drive the reference harder and flatter the direct curve's aliasing.
     const auto voiceInput = renderAt (0.0f);
-    const auto voice = analyseHarmonics (renderAt (kDrivePercent), kGateToneBin);
+    const auto voice = analyseHarmonics (renderAt (kDriveAmount), kGateToneBin);
 
-    DirectDrive<x10::dsp::curves::Tanh> direct { kDriveGain };
+    DirectDrive<x10::dsp::curves::Tanh> direct { kDriveGain, kDriveAmount };
     const auto directReport = analyseHarmonics (steadyState (direct, voiceInput), kGateToneBin);
 
     const double differenceDb = std::abs (voice.nmrDb() - directReport.nmrDb());

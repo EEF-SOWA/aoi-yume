@@ -8,6 +8,7 @@
 #include <atomic>
 #include <array>
 #include <cstddef>
+#include <deque>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -25,12 +26,14 @@ public:
     static constexpr std::size_t maxMatchingSamples = VoicePool::maxLayersPerNote;
     explicit SF2Loader(int hostSampleRate) : hostSampleRate_(hostSampleRate) {}
 
+    /** Decodes a bank. False, with nothing loaded, when the file is not a readable SoundFont 2. */
     bool loadFile(const juce::File& file);
 
     /**
         Return an already decoded bank when the file identity and host rate
         match. Loading and cache eviction happen off the audio thread only.
         Callers retain shared ownership while voices may reference its samples.
+        A corrupt file yields null rather than an exception.
     */
     [[nodiscard]] static std::shared_ptr<const SF2Loader> loadCached (const juce::File& file,
                                                                        int hostSampleRate);
@@ -80,9 +83,13 @@ private:
     int hostSampleRate_;
     mutable std::atomic<int> voiceSampleReferences_ { 0 };
     std::unique_ptr<x10::instrument::RegionIndex> regionIndex_;
+    // One decoded buffer per distinct recording range; every zone that plays
+    // it holds a view. A deque keeps earlier buffers in place when the next is
+    // appended, so those views stay valid for the loader's lifetime.
+    std::deque<std::vector<float>> pcm_;
     std::unordered_map<const x10::instrument::Region*, Sample> samples_;
 
-    void resampleToHostRate(Sample& sample);
+    [[nodiscard]] std::vector<float> resampleToHostRate (const std::vector<float>& source, int sourceRate) const;
 };
 
 } // namespace aod

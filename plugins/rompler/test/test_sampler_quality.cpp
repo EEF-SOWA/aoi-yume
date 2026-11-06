@@ -14,14 +14,16 @@ namespace
 constexpr int kSampleRate = 48000;
 
 /** Single-frequency source sample used to separate wanted pitch from folded images. */
-aod::Sample makeSine (float frequencyHz, int lengthSamples = kSampleRate)
+/** @p pcm receives the audio; the returned Sample only views it. */
+aod::Sample makeSine (std::vector<float>& pcm, float frequencyHz, int lengthSamples = kSampleRate)
 {
     aod::Sample sample;
-    sample.data.resize (static_cast<std::size_t> (lengthSamples));
+    pcm.resize (static_cast<std::size_t> (lengthSamples));
     for (int i = 0; i < lengthSamples; ++i)
-        sample.data[static_cast<std::size_t> (i)] =
+        pcm[static_cast<std::size_t> (i)] =
             std::sin (2.0f * juce::MathConstants<float>::pi * frequencyHz
                       * static_cast<float> (i) / static_cast<float> (kSampleRate));
+    sample.data = pcm;
     sample.sampleRate = kSampleRate;
     sample.rootKey = 60.0f;
     return sample;
@@ -67,7 +69,8 @@ float toDb (float magnitude)
 
 TEST_CASE ("sampler CPU deadline baseline", "[.][benchmark]")
 {
-    auto sample = makeSine (997.0f, 48000);
+    std::vector<float> sinePcm;
+    auto sample = makeSine (sinePcm, 997.0f, 48000);
     sample.loopEnabled = true;
     sample.loopEnd = 48000;
     for (int rate : { 44100, 48000, 96000 })
@@ -103,7 +106,8 @@ TEST_CASE ("transposing a voice up an octave rejects folded images", "[dsp][voic
 {
     // 14 kHz played an octave above its root wants 28 kHz, which cannot exist
     // at 48 kHz. Linear interpolation folds it back to an audible 20 kHz tone.
-    const aod::Sample sample = makeSine (14000.0f);
+    std::vector<float> sinePcm;
+    const aod::Sample sample = makeSine (sinePcm, 14000.0f);
     const auto rendered = renderNote (sample, 72, 24000);
 
     const float aliasDb = toDb (magnitudeAt (rendered, 20000.0f));
@@ -115,7 +119,8 @@ TEST_CASE ("transposing a voice up an octave keeps the wanted partial", "[dsp][v
 {
     // The alias limit must not be satisfied by muting the top end: a source
     // that stays inside the band after transposition has to survive intact.
-    const aod::Sample sample = makeSine (8000.0f);
+    std::vector<float> sinePcm;
+    const aod::Sample sample = makeSine (sinePcm, 8000.0f);
     const auto rendered = renderNote (sample, 72, 24000);
 
     const float partialDb = toDb (magnitudeAt (rendered, 16000.0f));
@@ -127,7 +132,8 @@ TEST_CASE ("zero drive leaves the sample undistorted", "[dsp][voice][quality]")
 {
     // Aoi Clear is specified as a direct SF2 path at Drive 0, so the voice must
     // not push a neutral signal through its saturation curve.
-    const aod::Sample sample = makeSine (1000.0f);
+    std::vector<float> sinePcm;
+    const aod::Sample sample = makeSine (sinePcm, 1000.0f);
     const auto rendered = renderNote (sample, 60, 24000);
 
     const float fundamentalDb = toDb (magnitudeAt (rendered, 1000.0f));
@@ -139,9 +145,10 @@ TEST_CASE ("zero drive leaves the sample undistorted", "[dsp][voice][quality]")
 
 TEST_CASE ("loop interpolation preserves the sample head before its first wrap", "[dsp][voice][quality]")
 {
+    std::vector<float> pcm (256, 1.0f);
+    std::fill (pcm.begin(), pcm.begin() + 64, 0.0f);
     aod::Sample sample;
-    sample.data.resize (256, 1.0f);
-    std::fill (sample.data.begin(), sample.data.begin() + 64, 0.0f);
+    sample.data = pcm;
     sample.loopStart = 64;
     sample.loopEnd = 192;
     sample.loopEnabled = true;
@@ -160,7 +167,8 @@ TEST_CASE ("band-limited rendering allocates nothing on the audio thread", "[dsp
 {
     // VoicePool constructs the shared table before render(), so the measured
     // audio path only reads immutable coefficient memory.
-    const aod::Sample sample = makeSine (2000.0f, 8192);
+    std::vector<float> sinePcm;
+    const aod::Sample sample = makeSine (sinePcm, 2000.0f, 8192);
     static_cast<void> (renderNote (sample, 96, 512));
 
     aod::VoicePool pool;
@@ -184,7 +192,8 @@ TEST_CASE ("loop readers remain invariant across render block boundaries", "[qua
     for (int loopLength : { 7, 48, 193 })
         for (float vibrato : { 0.0f, 12.0f })
         {
-            auto sample = makeSine (3000.0f, 512);
+            std::vector<float> loopPcm;
+            auto sample = makeSine (loopPcm, 3000.0f, 512);
             sample.loopEnabled = true;
             sample.loopStart = 31;
             sample.loopEnd = 31 + loopLength;
@@ -241,8 +250,9 @@ TEST_CASE ("interpolation is continuous across every pitch bracket and phase sea
 
 TEST_CASE ("drive automation crosses zero continuously in both directions", "[quality]")
 {
+    const std::vector<float> ones (2048, 1.0f);
     aod::Sample sample;
-    sample.data.assign (2048, 1.0f);
+    sample.data = ones;
     sample.loopEnabled = true;
     sample.loopEnd = 2048;
     for (int curve = 0; curve < 3; ++curve)
@@ -257,7 +267,8 @@ TEST_CASE ("drive automation crosses zero continuously in both directions", "[qu
         render (0.0f);
         render (0.0f);
         float previous = block.back();
-        for (float drive : { 0.01f, 0.0f, -0.01f, 0.0f, 12.0f, 0.0f })
+        // Drive is a 0..1 amount: a hair above zero must be a hair of change.
+        for (float drive : { 0.001f, 0.0f, -0.001f, 0.0f, 1.0f, 0.0f })
         {
             render (drive);
             float maxStep = 0.0f;
@@ -268,7 +279,7 @@ TEST_CASE ("drive automation crosses zero continuously in both directions", "[qu
             }
             CAPTURE (curve, drive, maxStep);
             REQUIRE (maxStep < 0.05f);
-            if (std::abs (drive) < 0.02f)
+            if (std::abs (drive) < 0.002f)
                 REQUIRE (std::abs (block.back() - 1.0f) < 0.001f);
         }
     }
@@ -285,7 +296,8 @@ TEST_CASE ("drive automation crosses zero continuously in both directions", "[qu
 // the sound of every patch with DRIVE above zero, so it needs its own decision.
 TEST_CASE ("voice drive transfer diagnostic", "[.][diagnostic]")
 {
-    const auto sample = makeSine (997.0f, 48000);
+    std::vector<float> sinePcm;
+    const auto sample = makeSine (sinePcm, 997.0f, 48000);
     for (const float drive : { 0.0f, 0.5f, 1.0f, 2.0f, 6.0f, 12.0f, 25.0f, 50.0f, 75.0f, 100.0f })
         for (const int curve : { 0, 1, 2 })
         {

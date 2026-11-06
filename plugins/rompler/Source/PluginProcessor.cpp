@@ -47,6 +47,10 @@ void RomplerProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamp
     sampleRate_ = sampleRate;
     voicePool_ = std::make_unique<VoicePool> (VoicePool::maxVoices);
     voicePool_->prepare (maximumExpectedSamplesPerBlock);
+    // A fresh pool starts with both pedals up; the parameters did not change,
+    // so nothing else would push the current state back into it.
+    voicePool_->setLegatoEnabled (legatoEnabled_.load (std::memory_order_relaxed));
+    voicePool_->setSustainHeld (sustainHeld_.load (std::memory_order_relaxed));
 
     // Some hosts call prepareToPlay again without releaseResources(). Keep
     // loaded banks matched to the new rate, but do the work on the message
@@ -87,23 +91,12 @@ void RomplerProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamp
 
 void RomplerProcessor::releaseResources()
 {
-    // The audio thread is guaranteed stopped here, so it is safe to retire
-    // all loaders: processBlock() can no longer read activeLoader_.
-    activeLoader_.store (nullptr, std::memory_order_relaxed);
-
-    for (auto& slot : sf2Loaders_)
-    {
-        if (slot)
-            retiredLoaders_.push_back (std::move (slot));
-    }
-
-    bundledFontLoaded_.store (false, std::memory_order_relaxed);
+    // The banks stay loaded: a host restart (device or rate change, offline
+    // bounce) must not silence the plugin, and prepareToPlay() re-decodes them
+    // if the rate moved. Only the voices go. Retired loaders wait for the
+    // message-thread timer, the one place that touches that list.
     voicePool_.reset();
     dynamicsProcessor_.reset();
-    
-    // Drain all retired loaders now that the audio thread is stopped.
-    // This ensures no dangling SF2Loader instances remain.
-    drainRetiredLoaders();
 }
 
 bool RomplerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -153,9 +146,10 @@ void RomplerProcessor::syncBlockParameters() noexcept
         }
     }
 
-    blockParameters_.driveDb = value (ParamIDs::voiceDrive, 0.0f);
+    // Drive and Velocity to Drive are percentages; the voice wants 0..1 and -1..1.
+    blockParameters_.driveAmount = value (ParamIDs::voiceDrive, 0.0f) / 100.0f;
     blockParameters_.curveId = static_cast<int> (value (ParamIDs::voiceCurve, 0.0f));
-    blockParameters_.velToDriveDb = value (ParamIDs::voiceVelToDrive, 0.0f);
+    blockParameters_.velToDrive = value (ParamIDs::voiceVelToDrive, 0.0f) / 100.0f;
     blockParameters_.filterRouting = static_cast<int> (value (ParamIDs::voiceFilterRouting, 0.0f));
     if (filterOffsetCcGeneration_.load (std::memory_order_acquire)
         == filterOffsetMirroredGeneration_.load (std::memory_order_acquire))
@@ -206,57 +200,40 @@ void RomplerProcessor::syncBlockParameters() noexcept
         voicePool_->setPolyphony (blockParameters_.polyphony);
 }
 
-void RomplerProcessor::dispatchUiNote (const UiNoteEvent& event, const SF2Loader& loader) noexcept
+void RomplerProcessor::dispatchUiNote (const UiNoteEvent& event, const SF2Loader* loader) noexcept
 {
-    if (event.noteOn)
-    {
-        const int bank = currentBank_.load (std::memory_order_relaxed);
-        const int program = currentProgram_.load (std::memory_order_relaxed);
-        std::array<const Sample*, SF2Loader::maxMatchingSamples> samples {};
-        const auto resolved = loader.getSamples (bank, program, event.note, event.velocity, samples);
-        const auto layerCount = std::min (resolved, samples.size());
-        if (layerCount != 0)
-        {
-            voicePool_->start (std::span<const Sample* const> { samples.data(), layerCount }, event.note,
-                               static_cast<float> (event.velocity) / 127.0f, &loader);
-            // Every layer must hold the token that keeps its decoded sample
-            // storage alive across deferred SoundFont retirement.
-            const int activeBankSlot = activeBankSlot_.load (std::memory_order_relaxed);
-            BankToken token;
-            token.bankSlot = activeBankSlot;
-            token.generation = bankGeneration_[static_cast<std::size_t>(activeBankSlot)].load (std::memory_order_acquire);
-            token.bankId = bankFileHash_[static_cast<std::size_t>(activeBankSlot)];
-            voicePool_->setBankTokenForNote (event.note, token);
-        }
-    }
-    else
+    if (! event.noteOn)
     {
         voicePool_->stop (event.note);
+        return;
     }
+    if (loader == nullptr)
+        return;
+
+    const int bank = currentBank_.load (std::memory_order_relaxed);
+    const int program = currentProgram_.load (std::memory_order_relaxed);
+    std::array<const Sample*, SF2Loader::maxMatchingSamples> samples {};
+    const auto resolved = loader->getSamples (bank, program, event.note, event.velocity, samples);
+    const auto layerCount = std::min (resolved, samples.size());
+    if (layerCount != 0)
+        voicePool_->start (std::span<const Sample* const> { samples.data(), layerCount }, event.note,
+                           static_cast<float> (event.velocity) / 127.0f, loader);
 }
 
-void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, const SF2Loader& loader) noexcept
+void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, const SF2Loader* loader) noexcept
 {
     if (msg.isNoteOn())
     {
+        if (loader == nullptr)
+            return;
         const int bank = currentBank_.load (std::memory_order_relaxed);
         const int program = currentProgram_.load (std::memory_order_relaxed);
         std::array<const Sample*, SF2Loader::maxMatchingSamples> samples {};
-        const auto resolved = loader.getSamples (bank, program, msg.getNoteNumber(), msg.getVelocity(), samples);
+        const auto resolved = loader->getSamples (bank, program, msg.getNoteNumber(), msg.getVelocity(), samples);
         const auto layerCount = std::min (resolved, samples.size());
         if (layerCount != 0)
-        {
             voicePool_->start (std::span<const Sample* const> { samples.data(), layerCount }, msg.getNoteNumber(),
-                               static_cast<float> (msg.getVelocity()) / 127.0f, &loader);
-            // The same note may own several SF2 zones, all of which need this
-            // generation token while a retired bank waits for its voices.
-            const int activeBankSlot = activeBankSlot_.load (std::memory_order_relaxed);
-            BankToken token;
-            token.bankSlot = activeBankSlot;
-            token.generation = bankGeneration_[static_cast<std::size_t>(activeBankSlot)].load (std::memory_order_acquire);
-            token.bankId = bankFileHash_[static_cast<std::size_t>(activeBankSlot)];
-            voicePool_->setBankTokenForNote (msg.getNoteNumber(), token);
-        }
+                               static_cast<float> (msg.getVelocity()) / 127.0f, loader);
     }
     else if (msg.isNoteOff())
     {
@@ -264,10 +241,7 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, const 
     }
     else if (msg.isProgramChange())
     {
-        const int program = msg.getProgramChangeNumber();
-        currentProgram_.store (program, std::memory_order_relaxed);
-        if (program >= 0 && program < 8)
-            requestQuickSlot (program + 1);
+        currentProgram_.store (msg.getProgramChangeNumber(), std::memory_order_relaxed);
     }
     else if (msg.isPitchWheel())
     {
@@ -295,7 +269,9 @@ void RomplerProcessor::dispatchMidiMessage (const juce::MidiMessage& msg, const 
                 blockParameters_.ccGain = masterVolumeCc7_ * expressionCc11_;
                 break;
             case 10:
-                panCc10_ = normalizedCc;
+                // 64 is centre on a MIDI pan controller; 64/127 is not, and the
+                // first CC a host sends would otherwise shift the level.
+                panCc10_ = juce::jlimit (0.0f, 1.0f, 0.5f + static_cast<float> (ccValue - 64) / 126.0f);
                 blockParameters_.pan = panCc10_;
                 break;
             case 11:
@@ -365,7 +341,7 @@ void RomplerProcessor::renderRange (juce::AudioBuffer<float>& buffer, int start,
     float* outL = range.getWritePointer (0);
     float* outR = numChannels > 1 ? range.getWritePointer (1) : nullptr;
     voicePool_->renderStereo (outL, outR, count, static_cast<int> (sampleRate_),
-                              blockParameters_.driveDb, blockParameters_.velToDriveDb,
+                              blockParameters_.driveAmount, blockParameters_.velToDrive,
                               blockParameters_.curveId, blockParameters_.filterRouting,
                               blockParameters_.filterOffsetCents, blockParameters_.attackMs,
                               blockParameters_.decayMs, blockParameters_.sustainLevel,
@@ -383,9 +359,12 @@ void RomplerProcessor::renderRange (juce::AudioBuffer<float>& buffer, int start,
     {
         if (blockParameters_.pan != 0.5f)
         {
+            // Equal power scaled so centre is unity: the skipped centre case
+            // and a pan just off it then carry the same level.
             const float pan = juce::jlimit (0.0f, 1.0f, blockParameters_.pan);
-            juce::FloatVectorOperations::multiply (outL, std::sin ((1.0f - pan) * juce::MathConstants<float>::halfPi), count);
-            juce::FloatVectorOperations::multiply (outR, std::sin (pan * juce::MathConstants<float>::halfPi), count);
+            const float unity = juce::MathConstants<float>::sqrt2;
+            juce::FloatVectorOperations::multiply (outL, unity * std::sin ((1.0f - pan) * juce::MathConstants<float>::halfPi), count);
+            juce::FloatVectorOperations::multiply (outR, unity * std::sin (pan * juce::MathConstants<float>::halfPi), count);
         }
     }
 
@@ -456,29 +435,21 @@ void RomplerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const bool queueOverflowed = noteQueueOverflowed_.exchange (false, std::memory_order_acq_rel);
     UiNoteEvent uiNote {};
     for (std::size_t drained = 0; drained < maxQueuedNotes && noteQueue_.tryPop (uiNote); ++drained)
-    {
-        if (loader != nullptr)
-            dispatchUiNote (uiNote, *loader);
-        else if (! uiNote.noteOn)
-            voicePool_->stop (uiNote.note);
-    }
+        dispatchUiNote (uiNote, loader);
 
     if (queueOverflowed)
-    {
         voicePool_->stopAll();
-        uiNoteQueueOverflowDiagnostic_.store (true, std::memory_order_release);
-    }
 
-    if (loader == nullptr)
-        return;
-
+    // An empty active slot only blocks new notes: voices from the previous
+    // bank keep rendering and still take their note-offs, or they would hang
+    // until a bank came back.
     const int blockSamples = buffer.getNumSamples();
     int cursor = 0;
     for (const auto metadata : midiMessages)
     {
         const int position = juce::jlimit (0, blockSamples, metadata.samplePosition);
         renderRange (buffer, cursor, position - cursor);
-        dispatchMidiMessage (metadata.getMessage(), *loader);
+        dispatchMidiMessage (metadata.getMessage(), loader);
         cursor = position;
     }
     renderRange (buffer, cursor, blockSamples - cursor);
@@ -498,15 +469,15 @@ void RomplerProcessor::getStateInformation (juce::MemoryBlock& destData)
     if (auto paramXml = apvts_.copyState().createXml())
         xml->addChildElement (paramXml.release());
 
-    // Save bank slot state.
+    // Save the bank. The Banks/Slot layout dates from a four-slot design and
+    // stays so that existing sessions keep loading.
     auto* banksXml = xml->createNewChildElement ("Banks");
-    banksXml->setAttribute ("activeSlot", activeBankSlot_.load (std::memory_order_relaxed));
-    for (int i = 0; i < maxBanks; ++i)
-    {
-        auto* slotXml = banksXml->createNewChildElement ("Slot");
-        slotXml->setAttribute ("index", i);
-        slotXml->setAttribute ("file", bankNames_[static_cast<std::size_t> (i)]);
-    }
+    banksXml->setAttribute ("activeSlot", 0);
+    banksXml->setAttribute ("bank", currentBank_.load (std::memory_order_relaxed));
+    banksXml->setAttribute ("program", currentProgram_.load (std::memory_order_relaxed));
+    auto* slotXml = banksXml->createNewChildElement ("Slot");
+    slotXml->setAttribute ("index", 0);
+    slotXml->setAttribute ("file", bankPath_);
 
     copyXmlToBinary (*xml, destData);
 }
@@ -521,122 +492,66 @@ void RomplerProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (auto* paramXml = xml->getChildByName (apvts_.state.getType()))
         apvts_.replaceState (juce::ValueTree::fromXml (*paramXml));
 
-    // Restore bank slots.
+    // Restore the bank: older sessions may list several slots, and only the
+    // active one was ever audible.
     if (auto* banksXml = xml->getChildByName ("Banks"))
     {
         const int activeSlot = banksXml->getIntAttribute ("activeSlot", 0);
-        for (auto* slotXml : banksXml->getChildIterator())
+        for (auto* slotXml : banksXml->getChildWithTagNameIterator ("Slot"))
         {
-            if (slotXml->getTagName() != "Slot")
-            continue;
-            const int idx = slotXml->getIntAttribute ("index", -1);
             const auto fileName = slotXml->getStringAttribute ("file", {});
-            if (idx >= 0 && idx < maxBanks && fileName.isNotEmpty())
+            if (slotXml->getIntAttribute ("index", -1) != activeSlot || fileName.isEmpty())
+                continue;
+
+            juce::File file (fileName);
+            // Older state blobs stored only a filename. Keep accepting
+            // those documents by checking the current directory first,
+            // then the packaged SoundFonts directory.
+            if (! file.existsAsFile())
             {
-                juce::File file (fileName);
-                // Older state blobs stored only a filename. Keep accepting
-                // those documents by checking the current directory first,
-                // then the packaged SoundFonts directory.
-                if (! file.existsAsFile())
-                {
-                    const auto bundledName = canonicalBundledSoundFontFileName (file.getFileName());
-                    file = getBundledSoundFontsDirectory().getChildFile (bundledName);
-                }
-                if (file.existsAsFile())
-                    loadSoundFont (file, idx);
+                const auto bundledName = canonicalBundledSoundFontFileName (file.getFileName());
+                file = getBundledSoundFontsDirectory().getChildFile (bundledName);
+            }
+            if (! loadSoundFont (file))
+            {
+                // Playing the previous bank would be the wrong instrument. Keep
+                // the link, so a save made while the drive is away does not erase it.
+                activeLoader_.store (nullptr, std::memory_order_seq_cst);
+                if (loader_)
+                    retiredLoaders_.push_back (std::move (loader_));
+                loader_.reset();
+                bankPath_ = fileName;
             }
         }
-        switchBank (juce::jlimit (0, maxBanks - 1, activeSlot));
+        // Older blobs carry no selection and keep the bank's first preset.
+        if (banksXml->hasAttribute ("program"))
+        {
+            currentBank_.store (banksXml->getIntAttribute ("bank", 0), std::memory_order_relaxed);
+            currentProgram_.store (banksXml->getIntAttribute ("program", 0), std::memory_order_relaxed);
+        }
     }
 }
 
-void RomplerProcessor::loadSoundFont(const juce::File& file)
+bool RomplerProcessor::loadSoundFont (const juce::File& file)
 {
-    loadSoundFont (file, activeBankSlot_.load (std::memory_order_relaxed));
-}
-
-void RomplerProcessor::loadSoundFont(const juce::File& file, int bankSlot)
-{
-    if (bankSlot < 0 || bankSlot >= maxBanks)
-        return;
-
     auto newLoader = SF2Loader::loadCached (file, static_cast<int> (sampleRate_));
     if (! newLoader)
-        return;
+        return false;
 
     // Keep the absolute identity so a captured preset can be restored even
     // when the working directory or host process changes.
-    bankNames_[static_cast<std::size_t> (bankSlot)] = file.getFullPathName();
+    bankPath_ = file.getFullPathName();
 
-    // If this is the active slot, update currentBank/currentProgram and publish.
-    // Increment generation and store file hash for bank token
-    const auto fileHash = std::hash<std::string>{}(file.getFullPathName().toStdString());
-    bankFileHash_[static_cast<std::size_t>(bankSlot)] = fileHash;
-    bankGeneration_[static_cast<std::size_t>(bankSlot)].fetch_add(1, std::memory_order_release);
+    const auto [bank, program] = newLoader->firstPresetProgram();
+    currentBank_.store (bank, std::memory_order_relaxed);
+    currentProgram_.store (program, std::memory_order_relaxed);
+    activeLoader_.store (newLoader.get(), std::memory_order_seq_cst);
 
-    if (bankSlot == activeBankSlot_.load (std::memory_order_relaxed))
-    {
-        const auto [bank, program] = newLoader->firstPresetProgram();
-        currentBank_.store (bank, std::memory_order_relaxed);
-        currentProgram_.store (program, std::memory_order_relaxed);
-        activeLoader_.store (newLoader.get(), std::memory_order_seq_cst);
-    }
-
-    // Retire the old loader for this slot.
-    auto& slot = sf2Loaders_[static_cast<std::size_t> (bankSlot)];
-    if (slot)
-        retiredLoaders_.push_back (std::move (slot));
-    slot = std::move (newLoader);
-}
-
-void RomplerProcessor::removeBank(int bankSlot)
-{
-    if (bankSlot < 0 || bankSlot >= maxBanks)
-        return;
-
-    auto& slot = sf2Loaders_[static_cast<std::size_t> (bankSlot)];
-    if (slot)
-    {
-        // If removing the active slot, clear activeLoader_ first.
-        if (bankSlot == activeBankSlot_.load (std::memory_order_relaxed))
-        {
-            activeLoader_.store (nullptr, std::memory_order_seq_cst);
-            currentBank_.store (0, std::memory_order_relaxed);
-            currentProgram_.store (0, std::memory_order_relaxed);
-        }
-        retiredLoaders_.push_back (std::move (slot));
-    }
-    bankNames_[static_cast<std::size_t> (bankSlot)] = {};
-}
-
-void RomplerProcessor::switchBank(int bankSlot)
-{
-    if (bankSlot < 0 || bankSlot >= maxBanks)
-        return;
-
-    activeBankSlot_.store (bankSlot, std::memory_order_relaxed);
-
-    auto* loader = sf2Loaders_[static_cast<std::size_t> (bankSlot)].get();
-    activeLoader_.store (loader, std::memory_order_seq_cst);
-
-    if (loader)
-    {
-        const auto [bank, program] = loader->firstPresetProgram();
-        currentBank_.store (bank, std::memory_order_relaxed);
-        currentProgram_.store (program, std::memory_order_relaxed);
-    }
-    else
-    {
-        currentBank_.store (0, std::memory_order_relaxed);
-        currentProgram_.store (0, std::memory_order_relaxed);
-    }
-}
-
-bool RomplerProcessor::isBankLoaded(int bankSlot) const noexcept
-{
-    if (bankSlot < 0 || bankSlot >= maxBanks)
-        return false;
-    return sf2Loaders_[static_cast<std::size_t> (bankSlot)] != nullptr;
+    // Retire the old loader: voices may still be playing from it.
+    if (loader_)
+        retiredLoaders_.push_back (std::move (loader_));
+    loader_ = std::move (newLoader);
+    return true;
 }
 
 juce::String RomplerProcessor::canonicalBundledSoundFontFileName (const juce::String& fileName)
@@ -706,17 +621,16 @@ namespace
 
 void RomplerProcessor::loadBundledSoundFont()
 {
-    // Never replace a bank that is already in slot 0: the offer now runs on
+    // Never replace a bank that is already loaded: the offer now runs on
     // the message-thread drain after prepareToPlay(), and a session restore
     // or explicit load can legitimately land in between.
-    if (bundledFontLoaded_.load (std::memory_order_relaxed) || sf2Loaders_[0])
+    if (bundledFontLoaded_.load (std::memory_order_relaxed) || loader_)
         return;
 
     const juce::File file = pathForBundledSoundFont();
     if (file.existsAsFile())
     {
-        loadSoundFont (file, 0);
-        bundledFontLoaded_.store (isBankLoaded (0), std::memory_order_relaxed);
+        bundledFontLoaded_.store (loadSoundFont (file), std::memory_order_relaxed);
     }
 }
 
@@ -727,23 +641,17 @@ juce::File RomplerProcessor::getBundledSoundFontsDirectory() const noexcept
 
 int RomplerProcessor::getPresetCount() const noexcept
 {
-    const int slot = activeBankSlot_.load (std::memory_order_relaxed);
-    auto* loader = sf2Loaders_[static_cast<std::size_t> (slot)].get();
-    return loader ? loader->presetCount() : 0;
+    return loader_ ? loader_->presetCount() : 0;
 }
 
 juce::String RomplerProcessor::getPresetName (int presetIndex) const noexcept
 {
-    const int slot = activeBankSlot_.load (std::memory_order_relaxed);
-    auto* loader = sf2Loaders_[static_cast<std::size_t> (slot)].get();
-    return loader ? loader->presetName (presetIndex) : juce::String {};
+    return loader_ ? loader_->presetName (presetIndex) : juce::String {};
 }
 
 std::pair<int, int> RomplerProcessor::getPresetBankProgram (int presetIndex) const noexcept
 {
-    const int slot = activeBankSlot_.load (std::memory_order_relaxed);
-    auto* loader = sf2Loaders_[static_cast<std::size_t> (slot)].get();
-    return loader ? loader->presetBankProgram (presetIndex) : std::pair<int, int> { 0, 0 };
+    return loader_ ? loader_->presetBankProgram (presetIndex) : std::pair<int, int> { 0, 0 };
 }
 
 void RomplerProcessor::selectPreset (int bank, int program) noexcept
@@ -807,8 +715,7 @@ PresetDocument RomplerProcessor::capturePreset() const
     document.createdAtMs = juce::Time::getCurrentTime().toMilliseconds();
     document.modifiedAtMs = document.createdAtMs;
 
-    const int slot = activeBankSlot_.load (std::memory_order_relaxed);
-    document.soundFontPath = bankNames_[static_cast<std::size_t> (slot)];
+    document.soundFontPath = bankPath_;
     document.soundFontName = juce::File (document.soundFontPath).getFileName();
     document.bank = currentBank_.load (std::memory_order_relaxed);
     document.program = currentProgram_.load (std::memory_order_relaxed);
@@ -830,16 +737,11 @@ RomplerProcessor::ApplyStatus RomplerProcessor::applyPreset (const PresetDocumen
     if (! resolvedSoundFont.existsAsFile())
         return ApplyStatus::soundFontMissing;
 
-    // PresetDocument::bank is the SoundFont MIDI bank, not our internal
-    // multi-bank slot. Replace the currently selected slot, then restore the
-    // document's bank/program pair after the loader has published.
-    const int bankSlot = juce::jlimit (0, maxBanks - 1,
-                                       activeBankSlot_.load (std::memory_order_relaxed));
-    loadSoundFont (resolvedSoundFont, bankSlot);
-    if (! isBankLoaded (bankSlot))
+    // Replace the bank, then restore the document's bank/program pair after
+    // the loader has published.
+    if (! loadSoundFont (resolvedSoundFont))
         return ApplyStatus::soundFontLoadFailed;
 
-    switchBank (bankSlot);
     selectPreset (document.bank, document.program);
 
     for (const auto& stored : document.parameters)
@@ -866,14 +768,6 @@ RomplerProcessor::ApplyStatus RomplerProcessor::applyPreset (const PresetDocumen
     return applyPreset (document, juce::File (document.soundFontPath));
 }
 
-void RomplerProcessor::requestQuickSlot (int slot) noexcept
-{
-    if (slot < 1 || slot > 8)
-        return;
-    pendingQuickSlot_.store (slot, std::memory_order_release);
-    queueAsyncFlag (quickSlot);
-}
-
 void RomplerProcessor::queueAsyncFlag (unsigned int flag) noexcept
 {
     pendingAsyncFlags_.fetch_or (flag, std::memory_order_release);
@@ -890,28 +784,18 @@ void RomplerProcessor::reloadBanksForPreparedRate()
     // Message thread only. prepareToPlay() publishes the rate it was called
     // with and arms reloadBanksForRate; doing the decode here keeps file I/O
     // and the resample pass off the host's prepare thread, and keeps
-    // sf2Loaders_/bankNames_/retiredLoaders_ single-threaded with the editor
-    // and timer paths. The flag re-arms per prepare, so a rate change that
-    // lands mid-drain simply re-checks every slot on the next tick.
-    const int rate = pendingBankReloadRate_.load (std::memory_order_acquire);
-    const int activeSlot = activeBankSlot_.load (std::memory_order_relaxed);
+    // loader_/bankPath_/retiredLoaders_ single-threaded with the editor and
+    // timer paths. The flag re-arms per prepare, so a rate change that lands
+    // mid-drain simply re-checks on the next tick.
+    if (! loader_ || loader_->hostSampleRate() == pendingBankReloadRate_.load (std::memory_order_acquire))
+        return;
+
+    // loadSoundFont() publishes the bank's first preset; keep the selection
+    // the session had before the rate change.
     const int selectedBank = currentBank_.load (std::memory_order_relaxed);
     const int selectedProgram = currentProgram_.load (std::memory_order_relaxed);
-    bool activeSlotReloaded = false;
-    for (int slot = 0; slot < maxBanks; ++slot)
+    if (loadSoundFont (juce::File (bankPath_)))
     {
-        const auto index = static_cast<std::size_t> (slot);
-        if (sf2Loaders_[index] && sf2Loaders_[index]->hostSampleRate() != rate)
-        {
-            loadSoundFont (juce::File (bankNames_[index]), slot);
-            activeSlotReloaded |= slot == activeSlot;
-        }
-    }
-    if (activeSlotReloaded)
-    {
-        // loadSoundFont() publishes the bank's first preset when it reloads
-        // the active slot; keep the selection the session had before the
-        // rate change.
         currentBank_.store (selectedBank, std::memory_order_relaxed);
         currentProgram_.store (selectedProgram, std::memory_order_relaxed);
     }
@@ -938,7 +822,7 @@ void RomplerProcessor::drainRetiredLoaders() noexcept
 void RomplerProcessor::timerCallback()
 {
     // Drain and destroy retired SoundFont instances from prior
-    // loadSoundFont() or removeBank() calls. Multiple blocks may have
+    // loadSoundFont() calls. Multiple blocks may have
     // passed since those calls, so all voices using those loaders have
     // long since retired.
     drainRetiredLoaders();
@@ -950,111 +834,55 @@ void RomplerProcessor::timerCallback()
         loadBundledSoundFont();
 
     if ((flags & mirrorFilterOffset) != 0)
-    {
-        for (int attempt = 0; attempt < maxControllerMirrorAttempts; ++attempt)
-        {
-            const auto generation = filterOffsetCcGeneration_.load (std::memory_order_acquire);
-            if ((generation & 1u) != 0)
-                continue;
-
-            const auto capturedValue = pendingFilterOffsetNormalized_.load (std::memory_order_acquire);
-            if (beforeControllerMirrorForTesting_)
-                beforeControllerMirrorForTesting_();
-            if (filterOffsetCcGeneration_.load (std::memory_order_acquire) != generation)
-                continue;
-
-            // CC is authoritative from audio-thread capture until this
-            // deferred notification. A public APVTS CAS against host
-            // automation does not exist, so this policy is intentional.
-            mirrorNormalizedParameter (ParamIDs::voiceFilterOffset, capturedValue);
-
-            if (filterOffsetCcGeneration_.load (std::memory_order_acquire) == generation)
-            {
-                filterOffsetMirroredGeneration_.store (generation, std::memory_order_release);
-                pendingAsyncFlags_.fetch_and (~mirrorFilterOffset, std::memory_order_acq_rel);
-                if (filterOffsetCcGeneration_.load (std::memory_order_acquire) != generation)
-                    queueAsyncFlag (mirrorFilterOffset);
-                break;
-            }
-        }
-        if (filterOffsetCcGeneration_.load (std::memory_order_acquire)
-            != filterOffsetMirroredGeneration_.load (std::memory_order_acquire))
-            queueAsyncFlag (mirrorFilterOffset);
-    }
+        mirrorController (filterOffsetCcGeneration_, filterOffsetMirroredGeneration_,
+                          pendingFilterOffsetNormalized_, mirrorFilterOffset, ParamIDs::voiceFilterOffset);
     if ((flags & mirrorBusCutoff) != 0)
-    {
-        for (int attempt = 0; attempt < maxControllerMirrorAttempts; ++attempt)
-        {
-            const auto generation = busCutoffCcGeneration_.load (std::memory_order_acquire);
-            if ((generation & 1u) != 0)
-                continue;
-
-            const auto capturedValue = pendingBusCutoffNormalized_.load (std::memory_order_acquire);
-            if (beforeControllerMirrorForTesting_)
-                beforeControllerMirrorForTesting_();
-            if (busCutoffCcGeneration_.load (std::memory_order_acquire) != generation)
-                continue;
-
-            // See the matching CC71 policy above: capture is authoritative
-            // until the message-thread host mirror is delivered.
-            mirrorNormalizedParameter (ParamIDs::busFilterCutoff, capturedValue);
-
-            if (busCutoffCcGeneration_.load (std::memory_order_acquire) == generation)
-            {
-                busCutoffMirroredGeneration_.store (generation, std::memory_order_release);
-                pendingAsyncFlags_.fetch_and (~mirrorBusCutoff, std::memory_order_acq_rel);
-                if (busCutoffCcGeneration_.load (std::memory_order_acquire) != generation)
-                    queueAsyncFlag (mirrorBusCutoff);
-                break;
-            }
-        }
-        if (busCutoffCcGeneration_.load (std::memory_order_acquire)
-            != busCutoffMirroredGeneration_.load (std::memory_order_acquire))
-            queueAsyncFlag (mirrorBusCutoff);
-    }
+        mirrorController (busCutoffCcGeneration_, busCutoffMirroredGeneration_,
+                          pendingBusCutoffNormalized_, mirrorBusCutoff, ParamIDs::busFilterCutoff);
     if ((flags & mirrorLegato) != 0)
-    {
-        for (int attempt = 0; attempt < maxControllerMirrorAttempts; ++attempt)
-        {
-            const auto generation = legatoCcGeneration_.load (std::memory_order_acquire);
-            if ((generation & 1u) != 0)
-                continue;
-
-            const auto capturedValue = pendingLegatoNormalized_.load (std::memory_order_acquire);
-            if (beforeControllerMirrorForTesting_)
-                beforeControllerMirrorForTesting_();
-            if (legatoCcGeneration_.load (std::memory_order_acquire) != generation)
-                continue;
-
-            // Same CC71/74 policy: the controller is authoritative from
-            // audio-thread capture until this deferred notification lands.
-            mirrorNormalizedParameter (ParamIDs::voiceLegato, capturedValue);
-
-            if (legatoCcGeneration_.load (std::memory_order_acquire) == generation)
-            {
-                legatoMirroredGeneration_.store (generation, std::memory_order_release);
-                pendingAsyncFlags_.fetch_and (~mirrorLegato, std::memory_order_acq_rel);
-                if (legatoCcGeneration_.load (std::memory_order_acquire) != generation)
-                    queueAsyncFlag (mirrorLegato);
-                break;
-            }
-        }
-        if (legatoCcGeneration_.load (std::memory_order_acquire)
-            != legatoMirroredGeneration_.load (std::memory_order_acquire))
-            queueAsyncFlag (mirrorLegato);
-    }
+        mirrorController (legatoCcGeneration_, legatoMirroredGeneration_,
+                          pendingLegatoNormalized_, mirrorLegato, ParamIDs::voiceLegato);
     if ((flags & mirrorLatency) != 0)
     {
         const auto latencySamples = pendingLatencySamples_.exchange (-1, std::memory_order_acq_rel);
         if (latencySamples >= 0)
             setLatencySamples (latencySamples);
     }
-    if ((flags & quickSlot) != 0)
+}
+
+void RomplerProcessor::mirrorController (std::atomic<std::uint64_t>& ccGeneration,
+                                         std::atomic<std::uint64_t>& mirroredGeneration,
+                                         std::atomic<float>& pendingNormalized,
+                                         unsigned int flag, const char* parameterId)
+{
+    for (int attempt = 0; attempt < maxControllerMirrorAttempts; ++attempt)
     {
-        const auto slot = pendingQuickSlot_.exchange (0, std::memory_order_acq_rel);
-        if (slot != 0 && onQuickSlotRequested)
-            onQuickSlotRequested (slot);
+        const auto generation = ccGeneration.load (std::memory_order_acquire);
+        if ((generation & 1u) != 0)
+            continue;
+
+        const auto capturedValue = pendingNormalized.load (std::memory_order_acquire);
+        if (beforeControllerMirrorForTesting_)
+            beforeControllerMirrorForTesting_();
+        if (ccGeneration.load (std::memory_order_acquire) != generation)
+            continue;
+
+        // CC is authoritative from audio-thread capture until this deferred
+        // notification. A public APVTS CAS against host automation does not
+        // exist, so this policy is intentional.
+        mirrorNormalizedParameter (parameterId, capturedValue);
+
+        if (ccGeneration.load (std::memory_order_acquire) == generation)
+        {
+            mirroredGeneration.store (generation, std::memory_order_release);
+            pendingAsyncFlags_.fetch_and (~flag, std::memory_order_acq_rel);
+            if (ccGeneration.load (std::memory_order_acquire) != generation)
+                queueAsyncFlag (flag);
+            break;
+        }
     }
+    if (ccGeneration.load (std::memory_order_acquire) != mirroredGeneration.load (std::memory_order_acquire))
+        queueAsyncFlag (flag);
 }
 
 void RomplerProcessor::postNote (int note, bool on, int velocity)
@@ -1067,11 +895,6 @@ void RomplerProcessor::postNote (int note, bool on, int velocity)
                               on };
     if (! noteQueue_.tryPush (event))
         noteQueueOverflowed_.store (true, std::memory_order_relaxed);
-}
-
-bool RomplerProcessor::consumeUiNoteQueueOverflow() noexcept
-{
-    return uiNoteQueueOverflowDiagnostic_.exchange (false, std::memory_order_acq_rel);
 }
 
 void RomplerProcessor::postPitchWheel (float normalizedValue) noexcept

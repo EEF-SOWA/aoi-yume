@@ -70,9 +70,8 @@ TEST_CASE ("a loaded SoundFont uses its filename stem as the bank display name",
     aod::RomplerProcessor processor;
     processor.loadSoundFont (testSf2File());
 
-    REQUIRE (processor.getBankName (0) == "Dr._Mario_64_Soundfont");
     REQUIRE (processor.getLoadedFileName() == "Dr._Mario_64_Soundfont");
-    REQUIRE (processor.getBankPath (0) == testSf2File().getFullPathName());
+    REQUIRE (processor.getBankPath() == testSf2File().getFullPathName());
 }
 
 TEST_CASE ("legacy bundled SoundFont filenames map to canonical bank filenames", "[plugin][bank-name]")
@@ -441,7 +440,7 @@ TEST_CASE ("SoundFont cache reuses only matching file identities and rates", "[p
     REQUIRE (changedFile != otherFile);
 }
 
-TEST_CASE ("prepare cycles reuse samples but advance bank generations", "[plugin][sf2-cache]")
+TEST_CASE ("prepare cycles reuse decoded samples", "[plugin][sf2-cache]")
 {
     const auto file = testSf2File();
     if (! file.existsAsFile())
@@ -450,26 +449,15 @@ TEST_CASE ("prepare cycles reuse samples but advance bank generations", "[plugin
     aod::RomplerProcessor processor;
     processor.setPlayConfigDetails (0, 2, 48000.0, kBlockSize);
     processor.prepareToPlay (48000.0, kBlockSize);
-    processor.loadSoundFont (file, 0);
-    const auto* first = processor.getBankLoaderForTesting (0);
-    const auto firstGeneration = processor.getBankGenerationForTesting (0);
+    processor.loadSoundFont (file);
+    const auto* first = processor.getBankLoaderForTesting();
     REQUIRE (first != nullptr);
 
     processor.releaseResources();
-    REQUIRE (processor.getBankLoaderForTesting (0) == nullptr);
+    REQUIRE (processor.getBankLoaderForTesting() == first); // a host restart keeps the bank
     processor.prepareToPlay (48000.0, kBlockSize);
-    processor.loadSoundFont (file, 0);
-    REQUIRE (processor.getBankLoaderForTesting (0) == first);
-    REQUIRE (processor.getBankGenerationForTesting (0) == firstGeneration + 1);
-
-    processor.loadSoundFont (file, 1);
-    REQUIRE (processor.getBankLoaderForTesting (1) == first);
-    processor.switchBank (1);
-    REQUIRE (processor.getActiveBankSlot() == 1);
-    processor.removeBank (1);
-    REQUIRE (processor.getBankLoaderForTesting (1) == nullptr);
-    processor.switchBank (0);
-    REQUIRE (processor.getBankLoaderForTesting (0) == first);
+    processor.loadSoundFont (file);
+    REQUIRE (processor.getBankLoaderForTesting() == first);
 
     processor.selectPreset (12, 34);
 
@@ -479,18 +467,16 @@ TEST_CASE ("prepare cycles reuse samples but advance bank generations", "[plugin
 
     // The rate-mismatched reload is marshalled to the message thread: the
     // stale loader must still be published until the deferred drain runs.
-    REQUIRE (processor.getBankLoaderForTesting (0) == first);
+    REQUIRE (processor.getBankLoaderForTesting() == first);
     processor.drainDeferredWorkForTesting();
-    REQUIRE (processor.getBankLoaderForTesting (0) != first);
-    REQUIRE (processor.getBankGenerationForTesting (0) == firstGeneration + 2);
+    REQUIRE (processor.getBankLoaderForTesting() != first);
     const auto [restoredBank, restoredProgram] = processor.getCurrentBankProgram();
     REQUIRE (restoredBank == 12);
     REQUIRE (restoredProgram == 34);
 
     processor.releaseResources();
     processor.prepareToPlay (44100.0, kBlockSize);
-    processor.loadSoundFont (file, 0);
-    REQUIRE (processor.getBankLoaderForTesting (0) != first);
-    REQUIRE (processor.getBankGenerationForTesting (0) == firstGeneration + 3);
+    processor.loadSoundFont (file);
+    REQUIRE (processor.getBankLoaderForTesting() != first);
     processor.releaseResources();
 }

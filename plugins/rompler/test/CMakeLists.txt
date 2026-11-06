@@ -19,7 +19,8 @@ add_executable(rompler_tests
     test_output_safety.cpp
     test_stereo_render.cpp
     test_output_headroom_benchmark.cpp
-    test_full_processor_cpu.cpp)
+    test_full_processor_cpu.cpp
+    test_synthetic_bank.cpp)
 
 # EONDS50 carries the JucePlugin_* definitions PUBLIC, but JUCE modules
 # are linked PRIVATE on the shared-code target by convention, so their include
@@ -38,7 +39,10 @@ target_include_directories(rompler_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/libs/instrument/test"
     # The alias gate and its spectral fixtures, so the voice drive is measured
     # with the same instrument the library tests use instead of a local copy.
-    "${CMAKE_SOURCE_DIR}/libs/x10_dsp/test")
+    "${CMAKE_SOURCE_DIR}/libs/x10_dsp/test"
+    # Sf2Builder, so the processor tests can write a small bank of their own
+    # instead of skipping when the local corpus is absent.
+    "${CMAKE_SOURCE_DIR}/libs/sf2/test")
 
 target_compile_options(rompler_tests PRIVATE -Wall -Wextra -Wpedantic -Werror -Wshadow)
 

@@ -363,10 +363,11 @@ TEST_CASE ("pitch tracks the played MIDI note", "[sf2][pitch]")
     // band-limiting can change that count without changing playback pitch.
     aod::Sample pitchProbe = *sample;
     pitchProbe.loopEnabled = false;
-    pitchProbe.data.resize (96000);
-    for (std::size_t frame = 0; frame < pitchProbe.data.size(); ++frame)
-        pitchProbe.data[frame] = static_cast<float> (0.5 * std::sin (
+    std::vector<float> probePcm (96000);
+    for (std::size_t frame = 0; frame < probePcm.size(); ++frame)
+        probePcm[frame] = static_cast<float> (0.5 * std::sin (
             2.0 * juce::MathConstants<double>::pi * 1000.0 * static_cast<double> (frame) / kSampleRate));
+    pitchProbe.data = probePcm;
 
     auto zeroCrossings = [] (aod::Sample* s, int note, int blockSize)
     {

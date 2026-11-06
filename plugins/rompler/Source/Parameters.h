@@ -96,6 +96,10 @@ inline constexpr std::array engineOnly { ParamIDs::busOsFactor, ParamIDs::polyLi
     const auto milliseconds = String (" ms");
     const auto ratioSuffix = String (" : 1");
 
+    // Drive 0..100 % is a 0..1 saturation amount (0..+24 dB into the curve,
+    // level-matched near -3 dBFS, blended with dry by the same amount); 0 % is
+    // a clean bypass. Velocity to Drive scales that amount by velocity. The
+    // mapping lives in Voice::render; IDs and ranges are unchanged.
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ParamIDs::voiceDrive, 1 }, "Drive",
         NormalisableRange<float> { 0.0f, 100.0f, 0.01f }, 0.0f,
@@ -205,15 +209,17 @@ inline constexpr std::array engineOnly { ParamIDs::busOsFactor, ParamIDs::polyLi
         NormalisableRange<float> { 0.0f, 95.0f, 0.01f }, 35.0f,
         AudioParameterFloatAttributes{}.withLabel (percent)));
 
+    // The three time knobs are milliseconds and the voice uses them as such;
+    // the label used to say % while the value was already ms.
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ParamIDs::envAttack, 1 }, "Envelope Attack",
         NormalisableRange<float> { 0.0f, 100.0f, 0.01f }, 0.0f,
-        AudioParameterFloatAttributes{}.withLabel (percent)));
+        AudioParameterFloatAttributes{}.withLabel (milliseconds)));
 
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ParamIDs::envDecay, 1 }, "Envelope Decay",
         NormalisableRange<float> { 0.0f, 100.0f, 0.01f }, 50.0f,
-        AudioParameterFloatAttributes{}.withLabel (percent)));
+        AudioParameterFloatAttributes{}.withLabel (milliseconds)));
 
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ParamIDs::envSustain, 1 }, "Envelope Sustain",
@@ -223,7 +229,7 @@ inline constexpr std::array engineOnly { ParamIDs::busOsFactor, ParamIDs::polyLi
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { ParamIDs::envRelease, 1 }, "Envelope Release",
         NormalisableRange<float> { 0.0f, 100.0f, 0.01f }, 50.0f,
-        AudioParameterFloatAttributes{}.withLabel (percent)));
+        AudioParameterFloatAttributes{}.withLabel (milliseconds)));
 
     // The dynamics section is deliberately dry by default. Existing sessions
     // that predate these parameters therefore retain their previous sound,

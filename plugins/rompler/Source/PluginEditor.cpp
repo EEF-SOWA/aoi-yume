@@ -1965,21 +1965,25 @@ void Keyboard::resized()
 
 void Keyboard::mouseDown (const juce::MouseEvent& e)
 {
-    if (const int note = findNote (e.position))
+    pressedNote_ = findNote (e.position);
+    if (pressedNote_ != 0)
     {
-        setNoteOn (note, true);
+        setNoteOn (pressedNote_, true);
         if (noteCallback_)
-            noteCallback_ (note, true);
+            noteCallback_ (pressedNote_, true);
     }
 }
 
-void Keyboard::mouseUp (const juce::MouseEvent& e)
+void Keyboard::mouseUp (const juce::MouseEvent&)
 {
-    if (const int note = findNote (e.position))
+    // Release the key that was pressed, not the one under the pointer: a drag
+    // off the keybed must still end the note.
+    if (pressedNote_ != 0)
     {
-        setNoteOn (note, false);
+        setNoteOn (pressedNote_, false);
         if (noteCallback_)
-            noteCallback_ (note, false);
+            noteCallback_ (pressedNote_, false);
+        pressedNote_ = 0;
     }
 }
 
@@ -2431,7 +2435,7 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     presetButton_.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff071016));
     presetButton_.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff071016));
     presetButton_.onClick = [this] { openPresetBrowser(); };
-    presetButton_.setDescription ("Open the preset library: name search, category filter and favourites");
+    presetButton_.setDescription ("Open the preset library: name search and category filter");
 
     addAndMakeVisible (voiceBox_);
     addAndMakeVisible (busBox_);
@@ -2625,7 +2629,7 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     loadButton_.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff071016));
     loadButton_.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff071016));
     loadButton_.onClick = [this] { onLoadButtonClicked(); };
-    loadButton_.setDescription ("Load a SoundFont file (.sf2 or .sf3)");
+    loadButton_.setDescription ("Load a SoundFont file (.sf2)");
 
     addAndMakeVisible (peakMeter_);
 
@@ -3267,7 +3271,7 @@ void RomplerEditor::refreshPresetList()
 void RomplerEditor::onLoadButtonClicked()
 {
     fileChooser_ = std::make_unique<juce::FileChooser> (
-        "Load a SoundFont...", processor_.getBundledSoundFontsDirectory(), "*.sf2;*.sf3");
+        "Load a SoundFont...", processor_.getBundledSoundFontsDirectory(), "*.sf2");
     fileChooser_->launchAsync (
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
         [this] (const juce::FileChooser& fc)
@@ -3275,16 +3279,15 @@ void RomplerEditor::onLoadButtonClicked()
             const auto file = fc.getResult();
             if (file.existsAsFile())
             {
-                processor_.loadSoundFont (file);
-                refreshPresetList();
+                if (processor_.loadSoundFont (file))
+                    refreshPresetList();
+                else
+                    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                            "Load failed",
+                                                            file.getFileName() + " is not a SoundFont 2 file this plugin can read.");
             }
             fileChooser_.reset();
         });
-}
-
-void RomplerEditor::comboBoxChanged (juce::ComboBox*)
-{
-    // No preset combo in this layout; nothing to do.
 }
 
 void RomplerEditor::timerCallback()

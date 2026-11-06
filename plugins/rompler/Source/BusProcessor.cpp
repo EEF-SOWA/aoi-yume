@@ -57,8 +57,10 @@ float BusProcessor::foldSample (float x, float amount) noexcept
     if (amount <= 0.0f)
         return x;
 
+    // Blend by amount so the stage is continuous at zero: sin(x * pi/2) alone
+    // lifts a small signal by 3.9 dB the moment the knob leaves rest.
     const float k = 1.0f + amount * 4.0f;
-    return std::sin (x * k * juce::MathConstants<float>::halfPi);
+    return x + amount * (std::sin (x * k * juce::MathConstants<float>::halfPi) - x);
 }
 
 float BusProcessor::processFilterSample (float x, float cutoffHz, float resonance,

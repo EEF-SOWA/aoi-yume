@@ -18,33 +18,18 @@ namespace aod
 {
 class SF2Loader;
 
-/**
-    Lightweight bank-generation token passed by value to Voice.
-    Allows deferred cleanup of retired SoundFont instances without
-    holding reference-counted pointers in the audio thread.
-*/
-struct BankToken
-{
-    int bankSlot = 0;
-    std::uint32_t generation = 0;
-    std::uint64_t bankId = 0;
-    
-    [[nodiscard]] bool operator==(const BankToken& other) const noexcept
-    {
-        return bankSlot == other.bankSlot 
-            && generation == other.generation
-            && bankId == other.bankId;
-    }
-};
-
-
 struct Sample
 {
-    std::vector<float> data;
+    // A view: the decoded audio belongs to the loader (or the test) and is
+    // shared by every zone that plays the same recording.
+    std::span<const float> data;
     int sampleRate = 48000;
     int loopStart = 0;
     int loopEnd = 0;
     bool loopEnabled = false;
+    // SoundFont mode 1 keeps looping through the release; mode 3 plays on to
+    // the end of the sample once the key is up.
+    bool loopInRelease = false;
     // SoundFont amplitude generators are resolved at load time.  Keeping the
     // region data next to the decoded PCM lets the audio thread apply it using
     // only the Sample pointer it already owns.
@@ -67,11 +52,18 @@ struct Sample
     float rootKey = 60.0f;
     float tuneCents = 0.0f;
     float scaleTuningCentsPerKey = 100.0f;
+    // genKeynum / genVelocity: -1 plays what was received, otherwise the voice
+    // sounds this key or velocity whatever note triggered the zone.
+    int keyOverride = -1;
+    int velocityOverride = -1;
 };
 
 class Voice
 {
 public:
+    /** Drive amount 1.0 pushes this much gain into the curve. */
+    static constexpr float kMaxDriveDb = 24.0f;
+
     /**
         Per-voice nonlinear drive with first-order antiderivative antialiasing.
 
@@ -88,6 +80,9 @@ public:
     class Drive
     {
     public:
+        /** The curve is level-matched here: curve(gain * ref) maps back to ref. */
+        static constexpr float kReferenceLevel = 0.7f;
+
         /**
             Selects antiderivative antialiasing.
 
@@ -100,7 +95,10 @@ public:
         void setAntialiasing (bool shouldAntialias) noexcept { antialias_ = shouldAntialias; }
         [[nodiscard]] bool antialiasing() const noexcept { return antialias_; }
 
-        /** @returns @p x blended with the driven signal by @p blend (0 = dry). */
+        /**
+            @returns @p x blended with the driven signal by @p blend (0 = dry):
+            x + blend * (curve(gain * x) * ref / curve(gain * ref) - x).
+        */
         [[nodiscard]] float process (float x, int curveId, float blend, float gain) noexcept;
         void reset() noexcept;
 
@@ -112,9 +110,12 @@ public:
         x10::dsp::Adaa1<x10::dsp::curves::Tube> tube_;
         x10::dsp::Adaa1<x10::dsp::curves::Transformer> transformer_;
         int lastCurveId_ = -1;
+        std::uint32_t lastGainBits_ = 0;
+        float makeup_ = 1.0f;
         bool antialias_ = false;
     };
 
+    Voice();
     ~Voice();
     void start(const Sample* sample, int midiNote, float velocity,
                const SF2Loader* sampleOwner = nullptr) noexcept;
@@ -141,8 +142,6 @@ public:
     [[nodiscard]] bool isReleasing() const noexcept;
     /** The note this voice is currently sounding (or -1 once it has no note). */
     [[nodiscard]] int note() const noexcept { return midiNote_; }
-    /** How far the envelope has run; used to pick the oldest voice when stealing. */
-    [[nodiscard]] float envPhase() const noexcept { return envPhase_; }
     /** Current ADSR level, updated per rendered sample for deterministic stealing. */
     [[nodiscard]] float envelopeLevel() const noexcept { return envelopeLevel_; }
     /** SoundFont pan for this zone, in the normalized [-1, 1] convention. */
@@ -154,56 +153,22 @@ public:
     /** Monotonic sequence assigned by VoicePool on every fresh attack. */
     [[nodiscard]] std::uint64_t startSequence() const noexcept { return startSequence_; }
     void setStartSequence(std::uint64_t sequence) noexcept { startSequence_ = sequence; }
-    
-    /** Bank token at the time voice was started; used for deferred cleanup. */
-    [[nodiscard]] BankToken bankToken() const noexcept { return bankToken_; }
-    void setBankToken(const BankToken& token) noexcept { bankToken_ = token; }
 
-    /** sustainLevel is normalized: 0.0 is silence and 1.0 is unity gain. */
-    void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
+    /**
+        sustainLevel is normalized: 0.0 is silence and 1.0 is unity gain.
+
+        driveAmount is the knob as 0..1 and velToDrive the velocity scaling as
+        -1..1: d = clamp(driveAmount * (1 + velToDrive * (velocity - 1)), 0, 1)
+        is both the dry/wet blend and, as kMaxDriveDb * d, the gain into the
+        curve. 0 is an exact bypass; see Drive::process for the level matching.
+    */
+    void render(float* output, int numSamples, int hostSampleRate, float driveAmount, float velToDrive,
                 int curveId, int filterRouting, float filterOffsetCents,
                 float attackMs, float decayMs, float sustainLevel, float releaseMs,
                 float pitchBendSemitones, float vibratoDepthCents,
                 const BandLimitedInterpolator& interpolator) noexcept;
 
 private:
-    /**
-        Per-zone amplitude shape from the SoundFont volume envelope.
-
-        This covers delay/attack/hold/decay/sustain only. The zone's release
-        time is not an independent note-off fade: it is handed to the voice's
-        ADSR as a lower bound (Voice::zoneReleaseMs_) so the SoundFont's stated
-        release is honoured while the UI release knob keeps its exponential
-        shape and can still lengthen the tail. The same value also drives the
-        Release stage, which only exclusiveClass choking enters.
-    */
-    class VolumeEnvelope
-    {
-    public:
-        enum class Stage : std::uint8_t { Idle, Delay, Attack, Hold, Decay, Sustain, Release };
-
-        void reset (const x10::instrument::Envelope& parameters) noexcept;
-        void setParameters (const x10::instrument::Envelope& parameters) noexcept;
-        void prepare (int sampleRate) noexcept;
-        /** Fades from the current level to silence; used to choke a zone. */
-        void startRelease (float seconds) noexcept;
-        [[nodiscard]] float tick() noexcept;
-        [[nodiscard]] bool isActive() const noexcept { return stage_ != Stage::Idle; }
-        [[nodiscard]] bool isReleasing() const noexcept { return stage_ == Stage::Release; }
-
-    private:
-        void enter (Stage stage) noexcept;
-        [[nodiscard]] int durationSamples (float seconds) const noexcept;
-
-        x10::instrument::Envelope parameters_ {};
-        Stage stage_ = Stage::Idle;
-        float releaseSeconds_ = 0.0f;
-        int sampleRate_ = 0;
-        int samplesRemaining_ = 0;
-        float level_ = 0.0f;
-        float increment_ = 0.0f;
-    };
-
     const Sample* sample_ = nullptr;
     const SF2Loader* sampleOwner_ = nullptr;
     double phase_ = 0.0;
@@ -211,20 +176,17 @@ private:
     /** SoundFont velocity curve, applied instead of a linear multiply. */
     float velocityGain_ = 1.0f;
     bool active_ = false;
-    juce::SmoothedValue<float> driveDbSmooth_;
+    juce::SmoothedValue<float> driveSmooth_;
     bool driveNeedsReset_ = true;
-    std::uint32_t steadyDriveDbBits_ = 0;
-    float steadyDriveBlend_ = 0.0f;
+    std::uint32_t steadyDriveBits_ = 0;
     float steadyDriveGain_ = 1.0f;
     bool steadyDriveCacheValid_ = false;
     int midiNote_ = -1;
-    float envPhase_ = 0.0f;
     float envelopeLevel_ = 0.0f;
     float attenuationGain_ = 1.0f;
     // SoundFont release for the current zone, in milliseconds. Used as a floor
     // for the ADSR release so the UI knob can extend but not shorten below it.
     float zoneReleaseMs_ = 0.0f;
-    BankToken bankToken_;
     std::uint64_t startSequence_ = 0;
 
     // Per-voice vibrato LFO phase, in radians. Advances at a fixed musical
@@ -232,23 +194,29 @@ private:
     // reset on start() so every fresh attack begins at a consistent phase.
     double vibratoPhase_ = 0.0;
 
+    /** The global ADSR from the panel knobs; its release carries the zone's as a floor. */
     x10::dsp::Adsr adsr_;
-    VolumeEnvelope volumeEnvelope_;
-    /** The zone's modulation envelope, ticked only when the sample actually
-        states a depth. A preset with no modEnv generators leaves this idle and
-        costs one predictable branch per block. */
-    VolumeEnvelope modulationEnvelope_;
+    /**
+        The zone's own SoundFont volume envelope: delay/attack/hold/decay/sustain
+        with the dB-linear decay the format specifies. Its release time is not an
+        independent note-off fade: it is handed to adsr_ as a lower bound
+        (zoneReleaseMs_). Only exclusiveClass choking releases this one directly.
+    */
+    x10::dsp::Adsr zoneEnvelope_;
+    /** The zone modulation envelope (linear), ticked only when the sample states a depth. */
+    x10::dsp::Adsr modulationEnvelope_;
     Drive drive_;
     // Bit-pattern hash of the last pushed envelope parameter block; see render()
     // for why we must not re-push identical values every block.
     std::uint32_t envParamHash_ = 0;
 
-    // Loop state: while looping (not in Release), phase_ wraps back to
-    // loopStart_ once it passes loopEnd_. Cleared by start() so a retriggered
-    // voice always begins from the sample head.
+    // Loop state: while looping, phase_ wraps back to loopStart_ once it passes
+    // loopEnd_. Cleared by start() so a retriggered voice always begins from
+    // the sample head.
     int loopStart_ = 0;
     int loopEnd_ = 0;
     bool loopEnabled_ = false;
+    bool loopInRelease_ = false;
     // Before the first wrap the sample head must remain readable. Once a
     // voice has crossed the loop seam, taps below loopStart_ are allowed to
     // wrap to the loop tail for a continuous band-limited read.
@@ -306,8 +274,8 @@ public:
     [[nodiscard]] int activeVoiceCount() const noexcept;
     [[nodiscard]] int voiceIndexForNote(int midiNote) const noexcept;
     [[nodiscard]] int preparedCapacity() const noexcept { return static_cast<int>(voices_.size()); }
-    
-    /** Provide direct access to a voice by index for setting bankToken; audio-thread only. */
+
+    /** Direct access to a voice by index; audio-thread only. */
     [[nodiscard]] Voice* getVoiceAtIndex(int voiceIndex) noexcept
     {
         if (voiceIndex < 0 || voiceIndex >= static_cast<int>(voices_.size()))
@@ -332,8 +300,6 @@ public:
                const SF2Loader* sampleOwner = nullptr) noexcept;
     void stop(int midiNote) noexcept;
     void stopAll() noexcept;
-    /** Assign the current bank token to every layer of one started note. */
-    void setBankTokenForNote (int midiNote, const BankToken& token) noexcept;
 
     /**
         CC64 sustain pedal state. While held, note-offs are deferred (the
@@ -350,7 +316,7 @@ public:
     void setLegatoEnabled(bool enabled) noexcept;
 
     /** sustainLevel is normalized: 0.0 is silence and 1.0 is unity gain. */
-    void render(float* output, int numSamples, int hostSampleRate, float driveDb, float velToDriveDb,
+    void render(float* output, int numSamples, int hostSampleRate, float driveAmount, float velToDrive,
                 int curveId, int filterRouting, float filterOffsetCents,
                 float attackMs, float decayMs, float sustainLevel, float releaseMs,
                 float pitchBendSemitones, float vibratoDepthCents) noexcept;
@@ -381,7 +347,7 @@ public:
         falls back to that same dual-mono path without allocating.
     */
     void renderStereo(float* outputLeft, float* outputRight, int numSamples,
-                      int hostSampleRate, float driveDb, float velToDriveDb,
+                      int hostSampleRate, float driveAmount, float velToDrive,
                       int curveId, int filterRouting, float filterOffsetCents,
                       float attackMs, float decayMs, float sustainLevel, float releaseMs,
                       float pitchBendSemitones, float vibratoDepthCents,

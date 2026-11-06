@@ -16,12 +16,17 @@ constexpr int kBlockSize  = 512;
 /** A short, constant 1 kHz-ish burst so velocity and envelope are the only variables. */
 aod::Sample makeTone()
 {
+    // Sample::data is a view, so the tone itself lives for the whole run.
+    static const std::vector<float> tone = []
+    {
+        std::vector<float> pcm (static_cast<std::size_t> (kSampleRate)); // 1 second at 48k
+        for (int i = 0; i < kSampleRate; ++i)
+            pcm[static_cast<std::size_t> (i)] = std::sin (2.0f * 3.14159265f * 1000.0f * static_cast<float> (i)
+                                                          / static_cast<float> (kSampleRate));
+        return pcm;
+    }();
     aod::Sample s;
-    constexpr int length = kSampleRate; // 1 second at 48k
-    s.data.resize (static_cast<std::size_t> (length));
-    for (int i = 0; i < length; ++i)
-        s.data[static_cast<std::size_t> (i)] = std::sin (2.0f * 3.14159265f * 1000.0f * static_cast<float> (i)
-                                                         / static_cast<float> (kSampleRate));
+    s.data = tone;
     s.sampleRate = kSampleRate;
     // Zero-length SoundFont envelope stages keep this fixture focused on the
     // ADSR and voice state; zone-envelope behavior has its own cases below.
@@ -125,12 +130,19 @@ TEST_CASE ("overlapping SoundFont zones start and release as one MIDI note", "[d
     REQUIRE (pool.activeVoiceCount() == 2);
     REQUIRE (pool.voiceIndexForNote (60) >= 0);
 
-    pool.stop (60);
+    // Let both layers reach a level first: a release that starts from silence
+    // has nothing to fade and ends the voice at once.
     std::array<float, kBlockSize> output {};
-    pool.render (output.data(), kBlockSize, kSampleRate,
-                 0.0f, 0.0f, 0, 0, 0.0f,
-                 0.0f, 1000.0f, 1.0f, 1000.0f,
-                 0.0f, 0.0f);
+    const auto render = [&]
+    {
+        pool.render (output.data(), kBlockSize, kSampleRate,
+                     0.0f, 0.0f, 0, 0, 0.0f,
+                     0.0f, 1000.0f, 1.0f, 1000.0f,
+                     0.0f, 0.0f);
+    };
+    render();
+    pool.stop (60);
+    render();
     REQUIRE (pool.activeVoiceCount() == 2);
 }
 
@@ -168,8 +180,9 @@ TEST_CASE ("SoundFont exclusive class chokes every matching layer", "[dsp][voice
 
 TEST_CASE ("SoundFont attenuation applies before the voice chain", "[dsp][voice][sf2]")
 {
+    const std::vector<float> ones (4096, 1.0f);
     aod::Sample unity;
-    unity.data.assign (4096, 1.0f);
+    unity.data = ones;
     unity.sampleRate = kSampleRate;
     unity.volumeEnvelope = { 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.1f };
 
@@ -205,8 +218,9 @@ TEST_CASE ("voice velocity follows the SoundFont curve", "[dsp][voice][sf2]")
         { 16, -36.0f }, { 8, -48.0f }, { 1, -84.2f }
     };
 
+    const std::vector<float> ones (512, 1.0f);
     aod::Sample sample;
-    sample.data.assign (512, 1.0f);
+    sample.data = ones;
     sample.sampleRate = kSampleRate;
     sample.volumeEnvelope = { 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.1f };
 
@@ -554,8 +568,9 @@ TEST_CASE ("legato retarget to a shorter sample resets sample-dependent state", 
     longLoop.loopStart = 200;
     longLoop.loopEnd = 300;
     longLoop.loopEnabled = true;
+    const std::vector<float> shortPcm (16, 0.5f);
     aod::Sample shortSample;
-    shortSample.data.assign (16, 0.5f);
+    shortSample.data = shortPcm;
     shortSample.sampleRate = kSampleRate;
     shortSample.loopStart = 0;
     shortSample.loopEnd = 15;
@@ -584,8 +599,9 @@ TEST_CASE ("legato retarget to a shorter sample resets sample-dependent state", 
 
 TEST_CASE ("ADSR sustain level uses normalized unity range", "[dsp][voice][envelope]")
 {
+    const std::vector<float> ones (kSampleRate, 1.0f);
     aod::Sample constant;
-    constant.data.assign (kSampleRate, 1.0f);
+    constant.data = ones;
     constant.sampleRate = kSampleRate;
     aod::VoicePool pool;
     pool.start (&constant, 60, 1.0f);
@@ -610,16 +626,16 @@ TEST_CASE ("velocity-to-drive scales loudness monotonically", "[dsp][voice]")
     aod::VoicePool pool;
     const aod::Sample sample = makeTone();
 
-    // Positive velToDriveDb makes a hard hit (v=1.0) the reference and a soft
+    // Positive velToDrive makes a hard hit (v=1.0) the reference and a soft
     // hit quieter; neutral 0 leaves it untouched.
     pool.start (&sample, 60, 1.0f);
     std::vector<float> loud (static_cast<std::size_t> (kBlockSize));
-    pool.render (loud.data(), kBlockSize, kSampleRate, 10.0f, 20.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+    pool.render (loud.data(), kBlockSize, kSampleRate, 0.5f, 1.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
 
     pool.stopAll();
     pool.start (&sample, 60, 0.1f);
     std::vector<float> soft (static_cast<std::size_t> (kBlockSize));
-    pool.render (soft.data(), kBlockSize, kSampleRate, 10.0f, 20.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
+    pool.render (soft.data(), kBlockSize, kSampleRate, 0.5f, 1.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
 
     REQUIRE (blockPeak (soft.data(), kBlockSize) < blockPeak (loud.data(), kBlockSize));
 }
@@ -829,11 +845,12 @@ TEST_CASE ("release holds the last sample instead of truncating mid-cycle", "[ds
     // Very short sample: release starts after the tone has nearly ended, so the
     // old code path would cut the voice off at the buffer end and click.
     constexpr int length = 128;
-    sample.data.resize (static_cast<std::size_t> (length));
+    std::vector<float> pcm (static_cast<std::size_t> (length));
     for (int i = 0; i < length; ++i)
-        sample.data[static_cast<std::size_t> (i)] = std::sin (2.0f * 3.14159265f * 1000.0f
-                                                             * static_cast<float> (i)
-                                                             / static_cast<float> (kSampleRate));
+        pcm[static_cast<std::size_t> (i)] = std::sin (2.0f * 3.14159265f * 1000.0f
+                                                      * static_cast<float> (i)
+                                                      / static_cast<float> (kSampleRate));
+    sample.data = pcm;
     sample.sampleRate = kSampleRate;
 
     aod::VoicePool pool;
@@ -900,32 +917,6 @@ TEST_CASE ("release mid-attack keeps the fade slope continuous", "[dsp][voice]")
     REQUIRE (maxSlope < 0.5f);
 }
 
-
-TEST_CASE ("bank token assignment on voice start", "[lifetime][banking]")
-{
-    aod::Sample sample1 = makeTone();
-    aod::Sample sample2 = makeTone();
-
-    aod::VoicePool pool;
-
-    // Start a voice: it should capture bank token from the active loader
-    pool.start (&sample1, 60, 0.8f);
-    const int voiceIdx = pool.voiceIndexForNote(60);
-    REQUIRE (voiceIdx >= 0);
-    
-    // Token should be initialized (all zeros at start of test)
-    aod::Voice* voice = pool.getVoiceAtIndex(voiceIdx);
-    REQUIRE (voice != nullptr);
-    aod::BankToken token = voice->bankToken();
-    REQUIRE (token.bankSlot == 0);
-    REQUIRE (token.generation == 0);
-    REQUIRE (token.bankId == 0);
-
-    // Render block to verify voice is active
-    std::vector<float> block (static_cast<std::size_t> (kBlockSize));
-    pool.render (block.data(), kBlockSize, kSampleRate, 0.0f, 0.0f, 0, 0, 0.0f, 5.0f, 300.0f, 0.7f, 80.0f, 0.0f, 0.0f);
-    REQUIRE (voice->isActive());
-}
 
 TEST_CASE ("rapid bank switches do not crash while voices render", "[lifetime][banking][stress]")
 {
@@ -999,15 +990,17 @@ TEST_CASE ("voice retirement during polyphony reduction", "[lifetime][polyphony]
 
 TEST_CASE ("legato retarget to shorter sample does not OOB", "[dsp][legato][oob]")
 {
+    const std::vector<float> longPcm (2400, 0.5f);
     aod::Sample longSample;
-    longSample.data.assign (2400, 0.5f);
+    longSample.data = longPcm;
     longSample.sampleRate = kSampleRate;
     longSample.loopStart = 100;
     longSample.loopEnd = 2000;
     longSample.loopEnabled = true;
-    
+
+    const std::vector<float> shortPcm (16, 0.5f);
     aod::Sample shortSample;
-    shortSample.data.assign (16, 0.5f);
+    shortSample.data = shortPcm;
     shortSample.sampleRate = kSampleRate;
     shortSample.loopStart = 0;
     shortSample.loopEnd = 15;

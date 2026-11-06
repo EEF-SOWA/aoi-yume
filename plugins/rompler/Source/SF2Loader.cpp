@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <list>
+#include <map>
 #include <mutex>
+#include <tuple>
 
 namespace aod
 {
@@ -87,8 +90,17 @@ std::shared_ptr<const SF2Loader> SF2Loader::loadCached (const juce::File& file, 
     }
 
     auto loader = std::make_shared<SF2Loader> (hostSampleRate);
-    if (! loader->loadFile (file))
+    try
+    {
+        if (! loader->loadFile (file))
+            return {};
+    }
+    catch (const std::exception&)
+    {
+        // A corrupt header can ask the resampler for an impossible buffer; a
+        // bad file must fail the load, not take the host down.
         return {};
+    }
 
     const auto sampleBytes = loader->sampleStorageBytes();
     if (sampleBytes > kMaxCachedSampleBytes)
@@ -110,9 +122,9 @@ std::size_t SF2Loader::sampleStorageBytes() const noexcept
 {
     std::size_t bytes = 0;
     constexpr auto maxBytes = std::numeric_limits<std::size_t>::max();
-    for (const auto& entry : samples_)
+    for (const auto& pcm : pcm_)
     {
-        const auto capacity = entry.second.data.capacity();
+        const auto capacity = pcm.capacity();
         if (capacity > (maxBytes - bytes) / sizeof (float))
             return maxBytes;
         bytes += capacity * sizeof (float);
@@ -132,28 +144,50 @@ bool SF2Loader::loadFile(const juce::File& file)
     std::vector<x10::instrument::Preset> presets = x10::sf2::flatten(rawBank);
 
     samples_.clear();
+    pcm_.clear();
+
+    // A GM bank splits most recordings across many zones by key or velocity.
+    // Decode each distinct range once and let every zone view that buffer.
+    std::map<std::tuple<std::uint32_t, std::uint32_t, int>, std::size_t> decoded;
 
     for (const auto& preset : presets)
     {
         for (const auto& region : preset.regions)
         {
-            Sample sample;
-            sample.sampleRate = static_cast<int>(region.sampleRateHz);
-            sample.data = convertPcmRange(rawBank.sampleData, region.start, region.end);
-            sample.loopStart = static_cast<int>(region.loopStart > region.start
-                                                     ? region.loopStart - region.start : 0);
-            sample.loopEnd = static_cast<int>(region.loopEnd > region.start
-                                                   ? region.loopEnd - region.start : 0);
-            // Loop points may exceed the loaded playback range in malformed
-            // files (endLoop past end). Clamp them so the loop wraps inside the
-            // buffer and a release tail never reads out of bounds.
-            if (sample.data.size() >= 2)
+            // A corrupt header: the resampler would divide by it.
+            if (! (region.sampleRateHz > 0.0f))
+                continue;
+
+            const int sourceRate = static_cast<int>(region.sampleRateHz);
+            const auto [slot, inserted] = decoded.try_emplace (std::make_tuple (region.start, region.end, sourceRate),
+                                                               pcm_.size());
+            if (inserted)
             {
-                const auto maxFrame = static_cast<int> (sample.data.size() - 1);
-                sample.loopEnd = std::min (sample.loopEnd, maxFrame);
-                sample.loopStart = std::min (sample.loopStart, maxFrame - 1);
+                auto pcm = convertPcmRange(rawBank.sampleData, region.start, region.end);
+                if (sourceRate != hostSampleRate_)
+                    pcm = resampleToHostRate (pcm, sourceRate);
+                pcm_.push_back (std::move (pcm));
             }
+
+            Sample sample;
+            sample.data = pcm_[slot->second];
+            sample.sampleRate = hostSampleRate_;
+
+            // Loop points become frames relative to the region start at the
+            // host rate. Malformed files put them past the range (endLoop past
+            // end), so clamp them inside the buffer: the loop wraps in bounds
+            // and a release tail never reads outside it.
+            const double ratio = static_cast<double>(hostSampleRate_) / static_cast<double>(sourceRate);
+            const auto toFrames = [&] (std::uint32_t point)
+            {
+                const std::uint32_t relative = point > region.start ? point - region.start : 0u;
+                return static_cast<std::int64_t>(std::llround (static_cast<double>(relative) * ratio));
+            };
+            const auto frames = static_cast<std::int64_t>(sample.data.size());
+            sample.loopEnd = static_cast<int>(std::clamp<std::int64_t> (toFrames (region.loopEnd), 0, std::max<std::int64_t> (frames - 1, 0)));
+            sample.loopStart = static_cast<int>(std::clamp<std::int64_t> (toFrames (region.loopStart), 0, std::max<std::int64_t> (frames - 2, 0)));
             sample.loopEnabled = region.loopMode != x10::instrument::LoopMode::none;
+            sample.loopInRelease = region.loopMode == x10::instrument::LoopMode::continuous;
             sample.volumeEnvelope = region.volumeEnvelope;
             // The modulation envelope and its two depth generators. Both
             // depths are in cents, and both are zero for a zone that states no
@@ -170,8 +204,8 @@ bool SF2Loader::loadFile(const juce::File& file)
             sample.rootKey = region.rootKey;
             sample.tuneCents = region.tuneCents;
             sample.scaleTuningCentsPerKey = region.scaleTuningCentsPerKey;
-
-            resampleToHostRate(sample);
+            sample.keyOverride = region.keyOverride;
+            sample.velocityOverride = region.velocityOverride;
 
             samples_.emplace(&region, std::move(sample));
         }
@@ -247,15 +281,15 @@ std::pair<int, int> SF2Loader::presetBankProgram(int presetIndex) const noexcept
     return { preset.bank, preset.program };
 }
 
-void SF2Loader::resampleToHostRate(Sample& sample)
+std::vector<float> SF2Loader::resampleToHostRate (const std::vector<float>& source, int sourceRate) const
 {
-    if (sample.sampleRate == hostSampleRate_ || sample.data.empty())
-        return;
+    if (source.empty())
+        return {};
 
-    const float ratio = static_cast<float>(hostSampleRate_) / static_cast<float>(sample.sampleRate);
-    const auto newSize = static_cast<std::size_t>(static_cast<float>(sample.data.size()) * ratio);
+    const float ratio = static_cast<float>(hostSampleRate_) / static_cast<float>(sourceRate);
+    const auto newSize = static_cast<std::size_t>(static_cast<float>(source.size()) * ratio);
     if (newSize == 0)
-        return;
+        return {};
 
     std::vector<float> resampled(newSize);
 
@@ -266,7 +300,7 @@ void SF2Loader::resampleToHostRate(Sample& sample)
     const auto& interpolator = BandLimitedInterpolator::shared();
     const double sourceStep = 1.0 / static_cast<double>(ratio);
     const float position = interpolator.positionForRate(sourceStep);
-    const auto sourceCount = static_cast<std::int64_t>(sample.data.size());
+    const auto sourceCount = static_cast<std::int64_t>(source.size());
 
     for (std::size_t i = 0; i < newSize; ++i)
     {
@@ -278,29 +312,11 @@ void SF2Loader::resampleToHostRate(Sample& sample)
             [&](int offset) noexcept
             {
                 const auto tapIndex = std::clamp<std::int64_t>(index + offset, 0, sourceCount - 1);
-                return sample.data[static_cast<std::size_t>(tapIndex)];
+                return source[static_cast<std::size_t>(tapIndex)];
             });
     }
 
-    sample.data = std::move(resampled);
-    sample.sampleRate = hostSampleRate_;
-
-    // Loop points are stored in frames, so they have to follow the new rate or
-    // a converted sample loops at the wrong place.
-    const auto scaleStartPoint = [&](int point)
-    {
-        const auto scaled = static_cast<std::int64_t>(std::llround(static_cast<double>(point) * static_cast<double>(ratio)));
-        return static_cast<int>(std::clamp<std::int64_t>(scaled, 0, static_cast<std::int64_t>(newSize) - 1));
-    };
-    // loopEnd is an exclusive boundary in the playback engine. It is allowed
-    // to equal newSize, unlike a start point that must address a frame.
-    const auto scaleEndPoint = [&](int point)
-    {
-        const auto scaled = static_cast<std::int64_t>(std::llround(static_cast<double>(point) * static_cast<double>(ratio)));
-        return static_cast<int>(std::clamp<std::int64_t>(scaled, 0, static_cast<std::int64_t>(newSize)));
-    };
-    sample.loopStart = scaleStartPoint(sample.loopStart);
-    sample.loopEnd = scaleEndPoint(sample.loopEnd);
+    return resampled;
 }
 
 } // namespace aod

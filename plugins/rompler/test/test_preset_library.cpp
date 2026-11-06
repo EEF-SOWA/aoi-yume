@@ -40,10 +40,17 @@ TEST_CASE ("factory sound profiles are complete and resolve their bundled SoundF
     REQUIRE (character->document.source == aod::PresetSource::factory);
     REQUIRE (clear->document.soundFontName == "Crystal Legacy.sf2");
     REQUIRE (character->document.soundFontName == "Crystal Legacy.sf2");
-    REQUIRE_FALSE (clear->soundFontMissing);
-    REQUIRE_FALSE (character->soundFontMissing);
-    REQUIRE (library.resolveSoundFont (clear->document).file.getFileName() == "Crystal Legacy.sf2");
-    REQUIRE (library.resolveSoundFont (character->document).file.getFileName() == "Crystal Legacy.sf2");
+    // The bundled bank lives in the untracked corpus; without it only the
+    // profile contents can be checked.
+    if (juce::File (X10_SF2_CROSSCHECK_TESTDATA).getChildFile ("Crystal Legacy.sf2").existsAsFile())
+    {
+        REQUIRE_FALSE (clear->soundFontMissing);
+        REQUIRE_FALSE (character->soundFontMissing);
+        REQUIRE (library.resolveSoundFont (clear->document).file.getFileName() == "Crystal Legacy.sf2");
+        REQUIRE (library.resolveSoundFont (character->document).file.getFileName() == "Crystal Legacy.sf2");
+    }
+    else
+        WARN ("bundled SoundFont corpus not present on this machine; resolution not checked");
 
     for (const auto* id : aod::ParamSets::rotary)
     {

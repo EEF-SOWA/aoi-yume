@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 #include "Sampler.h"
 #include "support/AllocationGuard.h"
@@ -14,12 +15,18 @@ constexpr int kBlockSize = 256;
 
 aod::Sample makeTone()
 {
+    // Sample::data is a view, so the tone itself lives for the whole run.
+    static const std::vector<float> tone = []
+    {
+        std::vector<float> pcm (static_cast<std::size_t> (kSampleRate));
+        for (int i = 0; i < kSampleRate; ++i)
+            pcm[static_cast<std::size_t> (i)] =
+                std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f
+                          * static_cast<float> (i) / static_cast<float> (kSampleRate));
+        return pcm;
+    }();
     aod::Sample sample;
-    sample.data.resize (static_cast<std::size_t> (kSampleRate));
-    for (int i = 0; i < kSampleRate; ++i)
-        sample.data[static_cast<std::size_t> (i)] =
-            std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f
-                      * static_cast<float> (i) / static_cast<float> (kSampleRate));
+    sample.data = tone;
     sample.sampleRate = kSampleRate;
     return sample;
 }

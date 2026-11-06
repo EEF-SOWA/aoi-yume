@@ -590,6 +590,7 @@ private:
 
     std::vector<PianoKey> keys_;
     int numWhite_ = 0;
+    int pressedNote_ = 0;   // the key the mouse went down on; 0 when none
     juce::HashMap<int, bool> lit_;
     std::function<void (int, bool)> noteCallback_;   // set by the editor -> postNote
     bool skinMode_ = false;
@@ -684,7 +685,6 @@ private:
 };
 
 class RomplerEditor final : public juce::AudioProcessorEditor,
-                            private juce::ComboBox::Listener,
                             private juce::Timer
 {
 public:
@@ -784,7 +784,6 @@ private:
     void layoutFxControls (juce::Rectangle<int> area);
     [[nodiscard]] juce::Rectangle<float> skinCanvasBounds() const noexcept;
 
-    void comboBoxChanged (juce::ComboBox*) override;
     void timerCallback() override;
 
 #if defined(MELATONIN_INSPECTOR_ENABLED)
