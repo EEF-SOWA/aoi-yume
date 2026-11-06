@@ -86,9 +86,10 @@ target_compile_options(EONDS50 PRIVATE -Wall -Wextra -Wpedantic -Werror -Wshadow
 # Contents/Resources/SoundFonts directory so the plugin is immediately
 # playable without a manual Load step. Crystal Legacy is the
 # deterministic startup default (matched by exact filename at runtime); the
-# other two are simply available in the bundled-fonts picker. Missing sources
-# fail the configure step loudly rather than silently shipping an incomplete
-# bundle.
+# other two are simply available in the bundled-fonts picker. The sources live
+# in the untracked testdata/ corpus, so a fresh clone builds and tests without
+# them; only the bundling step is skipped, with a warning, and the packaging
+# scripts refuse a bundle that lacks them.
 # --------------------------------------------------------------------------
 set(EONDS50_BUNDLED_SF2_CRYSTAL_LEGACY
     "${CMAKE_CURRENT_SOURCE_DIR}/../../testdata/sf2/Crystal Legacy.sf2")
@@ -101,12 +102,14 @@ set(EONDS50_FACTORY_PRESET_CLEAR
 set(EONDS50_FACTORY_PRESET_CHARACTER
     "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Presets/Aoi Character.eonpreset")
 
+set(EONDS50_HAVE_BUNDLED_SF2 TRUE)
 foreach(sf2file
         "${EONDS50_BUNDLED_SF2_CRYSTAL_LEGACY}"
         "${EONDS50_BUNDLED_SF2_NATURAL_STAGE}"
         "${EONDS50_BUNDLED_SF2_STUDIO_ESSENTIALS}")
     if(NOT EXISTS "${sf2file}")
-        message(FATAL_ERROR "Missing bundled SoundFont: ${sf2file}")
+        message(WARNING "Bundled SoundFont not found, the bundle will ship without SoundFonts: ${sf2file}")
+        set(EONDS50_HAVE_BUNDLED_SF2 FALSE)
     endif()
 endforeach()
 
@@ -121,21 +124,26 @@ endforeach()
 if(APPLE)
     foreach(fmt VST3 AU Standalone)
         if(TARGET EONDS50_${fmt})
+            if(EONDS50_HAVE_BUNDLED_SF2)
+                add_custom_command(TARGET EONDS50_${fmt} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E make_directory
+                            "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/SoundFonts"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                            "${EONDS50_BUNDLED_SF2_CRYSTAL_LEGACY}"
+                            "${EONDS50_BUNDLED_SF2_NATURAL_STAGE}"
+                            "${EONDS50_BUNDLED_SF2_STUDIO_ESSENTIALS}"
+                            "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/SoundFonts/"
+                    COMMENT "Bundling SoundFonts into ${fmt}"
+                    VERBATIM)
+            endif()
             add_custom_command(TARGET EONDS50_${fmt} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E make_directory
-                        "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/SoundFonts"
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        "${EONDS50_BUNDLED_SF2_CRYSTAL_LEGACY}"
-                        "${EONDS50_BUNDLED_SF2_NATURAL_STAGE}"
-                        "${EONDS50_BUNDLED_SF2_STUDIO_ESSENTIALS}"
-                        "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/SoundFonts/"
                 COMMAND ${CMAKE_COMMAND} -E make_directory
                         "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/Presets"
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                         "${EONDS50_FACTORY_PRESET_CLEAR}"
                         "${EONDS50_FACTORY_PRESET_CHARACTER}"
                         "$<GENEX_EVAL:$<TARGET_PROPERTY:EONDS50_${fmt},JUCE_PLUGIN_ARTEFACT_FILE>>/Contents/Resources/Presets/"
-                COMMENT "Bundling SoundFonts and profiles into ${fmt}"
+                COMMENT "Bundling profiles into ${fmt}"
                 VERBATIM)
         endif()
     endforeach()
