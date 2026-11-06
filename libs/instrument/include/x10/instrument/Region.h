@@ -85,19 +85,14 @@ struct Region
     /// Non-zero groups regions that cut each other off, as hi-hats do.
     std::uint8_t exclusiveClass = 0;
 
-    /// -1 means "use the key that was played"; otherwise the region is fixed.
+    /// -1 means "use the key that was played"; otherwise the voice plays the
+    /// region at this key (or velocity) whatever note triggered it. Selection
+    /// still goes by the key and velocity ranges above.
     int keyOverride      = -1;
     int velocityOverride = -1;
 
     [[nodiscard]] bool matches (int key, int velocity) const noexcept
     {
-        // Pinned regions (genKeynum/genVelocity) match only the exact key or
-        // velocity they are fixed to, regardless of the nominal range.
-        if (keyOverride >= 0 && keyOverride != key)
-            return false;
-        if (velocityOverride >= 0 && velocityOverride != velocity)
-            return false;
-
         return key >= keyLow && key <= keyHigh
             && velocity >= velocityLow && velocity <= velocityHigh;
     }

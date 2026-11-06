@@ -117,9 +117,9 @@ struct ZoneState
 /**
     Folds one zone's generators into a state.
 
-    @p presetLevel switches to the offset model: forbidden generators are
-    dropped and the remaining amounts are accumulated rather than assigned,
-    because a preset zone modifies whatever the instrument already decided.
+    @p presetLevel drops the generators the format forbids at preset level.
+    Within one zone a local generator replaces the global one; the preset's
+    values only become offsets when flatten() adds them onto the instrument's.
 */
 void applyZone (std::span<const Generator> generators, ZoneState& state, bool presetLevel)
 {
@@ -162,10 +162,7 @@ void applyZone (std::span<const Generator> generators, ZoneState& state, bool pr
             continue;
         }
 
-        if (presetLevel)
-            state.values[generator.oper] += amountOf (generator);
-        else
-            state.values[generator.oper] = amountOf (generator);
+        state.values[generator.oper] = amountOf (generator);
     }
 }
 
@@ -409,10 +406,12 @@ std::vector<FlatPreset> flatten (const RawBank& bank, FlattenDiagnostics& diagno
 
                 // overridingRootKey is instrument-level only, so it is read from
                 // the resolved instrument state rather than from the sum.
+                // The spec reserves 128..255 (255 is the usual "unpitched") and
+                // says to read them as middle C.
                 const auto rootOverride = resolved.values[genOverridingRootKey];
                 region.rootKey = (rootOverride >= 0)
                                    ? static_cast<float> (rootOverride)
-                                   : static_cast<float> (sampleHeader.originalPitch);
+                                   : static_cast<float> (sampleHeader.originalPitch > 127 ? 60 : sampleHeader.originalPitch);
 
                 region.tuneCents = static_cast<float> (combined[genCoarseTune]) * 100.0f
                                  + static_cast<float> (combined[genFineTune])

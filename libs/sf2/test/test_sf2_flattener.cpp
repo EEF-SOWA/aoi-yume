@@ -429,6 +429,31 @@ TEST_CASE ("a preset global zone reaches every zone under it", "[sf2][flatten]")
     REQUIRE (std::abs (fixture.onlyRegion().tuneCents - 500.0f) < kTolerance);
 }
 
+TEST_CASE ("a local preset generator replaces the global one instead of adding to it", "[sf2][flatten]")
+{
+    Sf2Builder builder;
+
+    BuilderPreset preset;
+    preset.zones.push_back (BuilderZone { { { genCoarseTune, 12 } } });                      // global
+    preset.zones.push_back (BuilderZone { { { genCoarseTune, 7 }, { genInstrument, 0 } } }); // local
+    builder.presets     = { preset };
+    builder.instruments = { simpleInstrument() };
+
+    const Fixture fixture { builder };
+    REQUIRE (std::abs (fixture.onlyRegion().tuneCents - 700.0f) < kTolerance);
+}
+
+TEST_CASE ("an original pitch outside 0..127 reads as middle C", "[sf2][flatten]")
+{
+    Sf2Builder builder;
+    BuilderSample sample;
+    sample.originalPitch = 255;
+    builder.samples = { sample };
+
+    const Fixture fixture { builder };
+    REQUIRE (std::abs (fixture.onlyRegion().rootKey - 60.0f) < kTolerance);
+}
+
 TEST_CASE ("multiple presets keep their own bank and program numbers", "[sf2][flatten]")
 {
     Sf2Builder builder;
