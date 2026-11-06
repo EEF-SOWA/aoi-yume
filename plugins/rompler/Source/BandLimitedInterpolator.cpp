@@ -76,9 +76,7 @@ BandLimitedInterpolator::BandLimitedInterpolator()
         const double cutoff = bracket == 0 ? 1.0 : 0.9 / rate;
 
         // Keep a common window length for continuous rate interpolation.
-        const int firstTap = bracket == 0 ? kUnityFirstTap : 0;
-        const int tapCount = bracket == 0 ? kNumUnityTaps : kNumTaps;
-        const double windowSpan = static_cast<double> (tapCount);
+        const double windowSpan = static_cast<double> (kNumTaps);
 
         for (int phase = 0; phase <= kNumPhases; ++phase)
         {
@@ -88,12 +86,6 @@ BandLimitedInterpolator::BandLimitedInterpolator()
 
             for (int tap = 0; tap < kNumTaps; ++tap)
             {
-                if (tap < firstTap || tap >= firstTap + tapCount)
-                {
-                    kernel[static_cast<std::size_t> (tap)] = 0.0;
-                    continue;
-                }
-
                 const double offset = static_cast<double> (tap - kCentreTap) - fractional;
                 const double windowPosition = (offset + windowSpan * 0.5) / windowSpan;
                 const double value = cutoff * sinc (cutoff * offset) * kaiser (windowPosition);
@@ -120,31 +112,12 @@ const BandLimitedInterpolator& BandLimitedInterpolator::shared()
     return instance;
 }
 
-int BandLimitedInterpolator::bracketForRate (double playbackRate) const noexcept
-{
-    if (!(playbackRate > 1.0))
-        return 0;
-
-    const double clamped = std::min (playbackRate, static_cast<double> (kMaxSupportedRate));
-    const double normalised = std::log (clamped) / std::log (static_cast<double> (kMaxSupportedRate));
-    // Round up so the selected kernel is never less band-limited than the rate
-    // actually being played.
-    const int bracket = static_cast<int> (std::ceil (normalised * static_cast<double> (kNumRateBrackets - 1)));
-    return std::clamp (bracket, 0, kNumRateBrackets - 1);
-}
-
 float BandLimitedInterpolator::positionForRate (double playbackRate) const noexcept
 {
     if (!(playbackRate > 1.0))
         return 0.0f;
     return static_cast<float> (std::log2 (std::min (playbackRate, static_cast<double> (kMaxSupportedRate)))
         * static_cast<double> (kNumRateBrackets - 1) / 4.0);
-}
-
-int BandLimitedInterpolator::phaseIndex (float fractionalPhase) noexcept
-{
-    const int phase = static_cast<int> (fractionalPhase * static_cast<float> (kNumPhases));
-    return std::clamp (phase, 0, kNumPhases - 1);
 }
 
 const float* BandLimitedInterpolator::kernelAt (int bracket, int phase) const noexcept

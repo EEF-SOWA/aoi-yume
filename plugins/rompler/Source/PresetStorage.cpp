@@ -83,21 +83,21 @@ PresetStorage::WriteStatus PresetStorage::writeAtomically (const PresetDocument&
 {
     if (! destination.getParentDirectory().createDirectory().wasOk()) return WriteStatus::temporaryFileFailed;
     const auto temporary = destination.getSiblingFile ("." + destination.getFileName() + ".tmp-" + juce::Uuid().toString());
-    { juce::FileOutputStream stream (temporary); if (! stream.openedOk() || ! stream.writeString (toJson (document))) { temporary.deleteFile(); return WriteStatus::temporaryFileFailed; } stream.flush(); }
-    if (destination.existsAsFile() && ! destination.deleteFile())
     {
-        temporary.deleteFile();
-        return WriteStatus::replaceFailed;
+        juce::FileOutputStream stream (temporary);
+        // writeText, not writeString: the latter appends a NUL, which is not JSON.
+        if (! stream.openedOk() || ! stream.writeText (toJson (document), false, false, nullptr)) { temporary.deleteFile(); return WriteStatus::temporaryFileFailed; }
+        stream.flush();
+        if (stream.getStatus().failed()) { temporary.deleteFile(); return WriteStatus::temporaryFileFailed; }
     }
-    const bool replaced = temporary.moveFileTo (destination);
-    if (! replaced) { temporary.deleteFile(); return WriteStatus::replaceFailed; }
+    // One rename over the old file: a crash here leaves one version, never none.
+    if (! temporary.replaceFileIn (destination)) { temporary.deleteFile(); return WriteStatus::replaceFailed; }
     return WriteStatus::ok;
 }
 PresetStorage::ParseResult PresetStorage::readFile (const juce::File& file) { return file.existsAsFile() ? fromJson (file.loadFileAsString()) : ParseResult{}; }
 juce::File PresetStorage::userLibraryDirectory() { return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("EON SF2").getChildFile ("Presets"); }
 juce::File PresetStorage::factoryLibraryDirectory() { return juce::File::getSpecialLocation (juce::File::currentApplicationFile).getChildFile ("Contents/Resources/Presets"); }
 juce::String PresetStorage::fileExtension() { return ".eonpreset"; }
-juce::String PresetStorage::packageExtension() { return ".eonpack"; }
 juce::String PresetStorage::sanitiseFileName (const juce::String& displayName)
 {
     auto name = displayName.trim().replaceCharacters ("/:\\*?\"<>|", "_________");

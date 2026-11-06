@@ -35,10 +35,6 @@ PresetBrowserOverlay::PresetBrowserOverlay (PresetLibrary& library)
     categoryBox_.onChange = [this] { applyQuery(); };
     addAndMakeVisible (categoryBox_);
 
-    favouritesButton_.setClickingTogglesState (true);
-    favouritesButton_.onClick = [this] { applyQuery(); };
-    addAndMakeVisible (favouritesButton_);
-
     list_.setRowHeight (36);
     list_.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff171f28));
     list_.setColour (juce::ListBox::outlineColourId, overlayAccent.withAlpha (0.35f));
@@ -108,7 +104,6 @@ void PresetBrowserOverlay::applyQuery()
 {
     PresetQuery query;
     query.text = searchEditor_.getText();
-    query.favouritesOnly = favouritesButton_.getToggleState();
     const int selected = categoryBox_.getSelectedId();
     if (selected > 1)
         query.category = categoryBox_.getText();
@@ -144,11 +139,6 @@ void PresetBrowserOverlay::paintListBoxItem (int rowNumber, juce::Graphics& g, i
                         (row.document.source == PresetSource::factory ? "  FACTORY" : "  USER") +
                         (row.soundFontMissing ? "  ·  RELINK" : "");
     g.drawText (detail, 12, 20, width - 24, 13, juce::Justification::centredLeft, true);
-    if (row.isFavourite)
-    {
-        g.setColour (overlayAccent);
-        g.drawText ("★", width - 36, 8, 24, 18, juce::Justification::centred);
-    }
 }
 
 void PresetBrowserOverlay::selectedRowsChanged (int lastRowChanged)
@@ -223,8 +213,6 @@ void PresetBrowserOverlay::resized()
     searchEditor_.setBounds (filters.removeFromLeft (250));
     filters.removeFromLeft (8);
     categoryBox_.setBounds (filters.removeFromLeft (190));
-    filters.removeFromLeft (8);
-    favouritesButton_.setBounds (filters.removeFromLeft (130));
     area.removeFromTop (10);
     auto footer = area.removeFromBottom (36);
     list_.setBounds (area);

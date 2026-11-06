@@ -15,7 +15,6 @@ public:
     [[nodiscard]] static juce::File userLibraryDirectory();
     [[nodiscard]] static juce::File factoryLibraryDirectory();
     [[nodiscard]] static juce::String fileExtension();
-    [[nodiscard]] static juce::String packageExtension();
     [[nodiscard]] static juce::String sanitiseFileName (const juce::String&);
     PresetStorage() = delete;
 };

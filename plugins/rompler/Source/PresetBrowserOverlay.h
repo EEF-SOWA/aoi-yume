@@ -41,7 +41,6 @@ private:
     PresetLibrary& library_;
     juce::TextEditor searchEditor_;
     juce::ComboBox categoryBox_;
-    juce::ToggleButton favouritesButton_ { "FAVOURITES" };
     juce::ListBox list_ { "preset browser", this };
     juce::TextButton upButton_ { "UP" };
     juce::TextButton downButton_ { "DOWN" };

@@ -26,8 +26,6 @@ class BandLimitedInterpolator
 {
 public:
     static constexpr int kNumTaps = 48;
-    /** All fractional reads use the full kernel; integer unity reads are direct. */
-    static constexpr int kNumUnityTaps = kNumTaps;
     static constexpr int kNumPhases = 256;
     /** Playback-rate brackets: index 0 is <= 1x, the rest cover faster reads. */
     static constexpr int kNumRateBrackets = 33;
@@ -36,9 +34,6 @@ public:
 
     /** Builds the coefficient table on first use; never call from audio code. */
     static const BandLimitedInterpolator& shared();
-
-    /** Maps a playback rate in source frames per output sample to a kernel set. */
-    [[nodiscard]] int bracketForRate (double playbackRate) const noexcept;
 
     /** Continuous table coordinate; prepare once when a block has fixed pitch. */
     [[nodiscard]] float positionForRate (double playbackRate) const noexcept;
@@ -104,38 +99,12 @@ public:
         return (sum0 + sum1) + (sum2 + sum3);
     }
 
-    /**
-        Reads one output sample.
-
-        readAt supplies the source value for a tap offset, so callers keep
-        ownership of edge and loop-wrap behaviour.
-    */
-    template <typename ReadSample>
-    [[nodiscard]] float interpolate (int bracket, float fractionalPhase, ReadSample&& readAt) const noexcept
-    {
-        const int phase = phaseIndex (fractionalPhase);
-        const float* kernel = kernelAt (bracket, phase);
-
-        // The integer-bracket accessor is retained for kernel diagnostics.
-        const int first = bracket == 0 ? kUnityFirstTap : 0;
-        const int last = bracket == 0 ? kUnityFirstTap + kNumUnityTaps : kNumTaps;
-
-        float sum = 0.0f;
-        for (int tap = first; tap < last; ++tap)
-            sum += kernel[tap] * readAt (tap - kCentreTap);
-
-        return sum;
-    }
-
     /** Taps span [-kCentreTap, kNumTaps - kCentreTap - 1] around the read index. */
     static constexpr int kCentreTap = kNumTaps / 2 - 1;
-    /** First evaluated tap of the short, unity-rate kernel. */
-    static constexpr int kUnityFirstTap = kNumTaps / 2 - kNumUnityTaps / 2;
 
 private:
     BandLimitedInterpolator();
 
-    [[nodiscard]] static int phaseIndex (float fractionalPhase) noexcept;
     [[nodiscard]] const float* kernelAt (int bracket, int phase) const noexcept;
 
     std::array<float, static_cast<std::size_t> (kNumRateBrackets) * (kNumPhases + 1) * kNumTaps> table_ {};
