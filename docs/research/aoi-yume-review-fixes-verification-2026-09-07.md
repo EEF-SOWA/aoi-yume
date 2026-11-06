@@ -43,7 +43,7 @@ Silence remains zero (reported as -240 dBFS by the measurement floor).
 Binary SHA-256: `4705f64f324d4e908e66fa2a157cdd5e0661fb9de400ab662986d7fc6a5d865a`
 
 EONQC workspace:
-`/Users/sungha/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2`
+`~/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2`
 
 Artifacts relative to that workspace:
 `outputs/aoi-yume-2026-09-07-review-fixes/` contains `eonqc-run.json`,

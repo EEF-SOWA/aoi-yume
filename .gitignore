@@ -39,3 +39,5 @@ outputs/_crops/
 
 # Editor-local tooling state
 .vscode/
+# Agent tool permissions are a per-machine choice, not source.
+.commandcode/

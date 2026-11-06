@@ -51,8 +51,8 @@ remain at the prior levels: Clear C4 `-2.481617 dBFS`, Clear C7
 
 Artifacts:
 
-- Stress reports: `/Users/sungha/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/aoi-yume-stress-44k256`, `aoi-yume-stress-48k512`, `aoi-yume-stress-96k128`
-- Static report: `/Users/sungha/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/aoi-yume-2026-09-15-stage3`
+- Stress reports: `~/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/aoi-yume-stress-44k256`, `aoi-yume-stress-48k512`, `aoi-yume-stress-96k128`
+- Static report: `~/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/aoi-yume-2026-09-15-stage3`
 
 DAW insertion/listening and sustained full-processor CPU headroom remain
 separate gates. The previous 96 kHz / 128-voice sampler benchmark still

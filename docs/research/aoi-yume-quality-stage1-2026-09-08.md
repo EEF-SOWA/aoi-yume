@@ -72,7 +72,7 @@ and listening check before deployment.
   the individual left-channel sample peak reaches +1.984 dBFS.
   No threshold was loosened. This exposes an output-headroom issue, not
   a proven new regression from the CPU optimization. All reports are under
-  `/Users/sungha/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/`
+  `~/Documents/Codex/2026-09-02/find-sound-quality-check-tool-2/outputs/`
   in `aoi-yume-stress-44k256`, `aoi-yume-stress-48k512`, and
   `aoi-yume-stress-96k128`. Preserve their contracts/evidence and WAVs.
 - EONQC extension: frame-addressed MIDI sequences (chords, repeated notes,
