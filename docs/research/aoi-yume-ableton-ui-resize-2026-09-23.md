@@ -22,4 +22,3 @@
 - 플러그인 창 Show/Hide 토글은 Live에서 노출되고 동작했다. Live의 플로팅 자식 창은 이 자동화 캡처 대상에 별도 창으로 노출되지 않아, 창 자체의 드래그 크기 수치는 이 게이트에서 측정하지 못했다.
 - 창 크기 보정은 `PluginEditor`의 fixed aspect-ratio constrainer와 headless canvas 테스트로 확인했다. 960×618, 1200×800, 1563×1006, 2000×1000 입력에서 canvas가 1563:1006 비율을 유지하며, 비율이 다른 입력은 중앙 letterbox 된다. 2000×1000 스냅샷에서 좌우 여백과 왜곡 없는 스킨을 확인했다.
 - 스냅샷 증거: `/tmp/aoi-yume-resize-min.png` (960×618, SHA256 `94d6eafd64e5df14561f57895e4a935515f4c0c904f75c55ab31710bcc887c73`), `/tmp/aoi-yume-resize-letterbox.png` (2000×1000, SHA256 `9c49a7d28cff5e35c53f08ab0ffb3c1378f8adb96e15068c2834f277aeea0480`), `/tmp/aoi-yume-resize-default.png` (1563×1006, SHA256 `4f85d7c90a84eb89598bc94d76ca9dee6e0141a608aa23d45641a09e1b36c67d`).
-- 이 기록에서는 REAPER를 실행하지 않았다. 사용자의 Ableton 단독 검증 지시에 따른다.

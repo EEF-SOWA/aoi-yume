@@ -78,7 +78,7 @@ P3는 아직 닫지 않는다. 다음 구현 후보는 (1) 96k/64와 96k/128에�
 비용을 줄이는 경로, (2) automation/event가 있는 블록의 bounded work 확인,
 (3) 필요하면 기본 polyphony 또는 quality mode 정책을 level-matched listening과
 함께 정하는 것이다. 최적화 후에는 같은 12개 matrix를 동일 머신에서 재실행하고
-0-miss 여부를 비교한다. pluginval, Ableton/REAPER 로드·리콜, 청취는 이 문서의
+0-miss 여부를 비교한다. pluginval, Ableton 로드·리콜, 청취는 이 문서의
 CPU 결과로 대체하지 않는다.
 
 ## 검증 명령 결과

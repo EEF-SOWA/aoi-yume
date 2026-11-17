@@ -9,7 +9,7 @@
 - 미커밋 작업: UI 스킨, 보이스별 스테레오 합성, CPU 및 스테레오 테스트. 기존 추적 파일 8개 변경과 신규 파일 4개가 있어 현재 결과를 HEAD만으로 재현할 수 없다.
 - 스테레오 기록: dev 88/88, plugin 162/162(pluginval 제외), strictness 10 별도 통과가 보고되어 있다. 현재 LastTest.log는 이전 실행 자료이며 전체 검증을 이번 리뷰에서 재실행하지 않았다.
 - 현재 build-plugin VST3 실행 파일 SHA256을 직접 확인했다: `8c9344ac9978cf0ce87809e05a280a9049c13b7e16fb789a2090e8ca1b6c0353`. 스테레오 문서와 일치한다. 이것만으로 현재 모든 소스 변경이 바이너리에 반영되었다고 단정하지 않는다.
-- Ableton 삽입·MIDI 실행은 기존 문서에 기록되어 있다. 해당 기록에는 정확한 호스트 버전/버퍼가 없으며, REAPER·상태 복원·레벨 매칭 청취 증거는 별도로 필요하다.
+- Ableton 삽입·MIDI 실행은 기존 문서에 기록되어 있다. 해당 기록에는 정확한 호스트 버전/버퍼가 없으며, 상태 복원·레벨 매칭 청취 증거는 별도로 필요하다.
 - 이번 `git diff --check`는 통과했다.
 
 ## 우선 해결할 발견
@@ -41,7 +41,7 @@ deadline 초과는 출력만 하며 assertion이 아니다. 따라서 테스트 
 | P2 음색·다이내믹 | 대표 SF2/프리셋의 코드·강한 벨로시티·고음 렌더, safety 개입량 측정, 패치별 gain staging | 일반 연주에서 과도한 ceiling 의존을 줄이고, 기존/개선본의 음량을 맞춘 A/B 승인; true-peak·aliasing·클릭 측정 결과 보존 |
 | P3 실제 부하 | 대표 패치별 30–60초 렌더, 48/96k 및 64/128/512 블록, 반복 note-on/off·sustain·steal·자동화 | 실제 voice 수·전체 finite 검사·p95/p99/max·deadline miss 기록; 동일 머신 무부하 기준에서 0 miss 목표, 실패 조건 공개 |
 | P4 UI 완성도 | 스킨의 표시값/히트 영역/라벨/키보드 초점, 작은 화면 적합성, preset dirty/Init/복원 점검 | 기본·작은 화면·HiDPI에서 조작 가능, 파라미터와 표시 일치, 저장/복원 일치; 스크린샷과 실제 조작 증거 |
-| P5 배포 검증 | dev/plugin 빌드와 CTest, strictness 10, AU 검증, 사용자 Ableton·REAPER 실행/리콜/청취 | 최종 바이너리 SHA256·호스트 버전·SR·버퍼와 각 게이트 결과를 함께 기록 |
+| P5 배포 검증 | dev/plugin 빌드와 CTest, strictness 10, AU 검증, 사용자 Ableton 실행/리콜/청취 | 최종 바이너리 SHA256·호스트 버전·SR·버퍼와 각 게이트 결과를 함께 기록 |
 
 P1을 먼저 완료한 다음 P2/P3 결과에 따라 DSP 최적화 필요성을 결정한다. 전체 리팩터링이나 새 FX 추가를 선행하지 않는다. 기존 파라미터 ID/PLUGIN_CODE를 보존한다. 사용자용 Width 추가는 기존 세션 사운드 및 상태 이행 설계를 먼저 정한 뒤 별도 범위로 다룬다. 설치/패키징은 별도 요청 시 수행한다.
 
@@ -70,7 +70,7 @@ assertion을 다시 확인한 뒤 P4 UI 점검으로 넘어간다.
 - P4 자동 검증: 리사이즈 테스트 31 assertions, plugin CTest 167/167, dev CTest 88/88 통과. 2000×1000 스냅샷에서 스킨 비율 유지와 좌우 letterbox를 확인했다.
 - P5 현재 증거: pluginval strictness 10 통과(279.12 s), 최신 VST3 SHA256 `47fa14f1cba78bfdd4465754a759d94ef54fb4dbfebab48a6b91ec96d4ed9227`.
 - Ableton Live 12.4.5에서 최신 VST3를 검색·삽입하고 파라미터 목록과 Drive 자동화 왕복을 확인했다. 호스트 설정은 44.1 kHz / 256 samples, 검증 중 CPU 표시 3%였다. 플로팅 편집기 자식 창은 CUA 캡처에 노출되지 않아 창 드래그 크기 자체의 Ableton 수치 증거는 미확정이며, headless canvas 증거로 보완했다. 상세 기록은 `aoi-yume-ableton-ui-resize-2026-09-23.md`.
-- REAPER 검증은 사용자 지시에 따라 실행하지 않았다. 실제 청취 게이트도 아직 별도 확인이 필요하다.
+- 실제 청취 게이트는 아직 별도 확인이 필요하다.
 
 ### P3 CPU 최적화 후속 상태 (2026-09-28)
 

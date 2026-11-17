@@ -44,7 +44,6 @@ Ableton Live host execution evidence (2026-09-22):
   armed track; the MIDI input indicator updated and the track peak reached
   `-3.14 dB`.
 - The Live CPU meter stayed around `12–13%` during this short execution check.
-- REAPER was intentionally not used for this pass.
 
 Release VST3 component binary SHA-256:
 
