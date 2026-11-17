@@ -13,14 +13,14 @@ TEST_CASE ("editor resize preserves the skin canvas aspect ratio", "[plugin][ui]
     aod::RomplerProcessor processor;
     aod::RomplerEditor editor (processor);
 
-    constexpr double designAspect = 1563.0 / 1006.0;
+    constexpr double designAspect = 1040.0 / 670.0;
     REQUIRE (editor.isResizable());
     REQUIRE (editor.getConstrainer() != nullptr);
     REQUIRE (std::abs (editor.getConstrainer()->getFixedAspectRatio() - designAspect) < 1.0e-6);
 
-    for (const auto& size : { std::pair<int, int> { 960, 618 },
+    for (const auto& size : { std::pair<int, int> { 780, 502 },
+                              std::pair<int, int> { 1040, 670 },
                               std::pair<int, int> { 1200, 800 },
-                              std::pair<int, int> { 1563, 1006 },
                               std::pair<int, int> { 2000, 1000 } })
     {
         const auto [width, height] = size;

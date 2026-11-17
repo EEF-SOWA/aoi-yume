@@ -15,10 +15,6 @@ juce_add_plugin(EONDS50
     AU_MAIN_TYPE                kAudioUnitType_MusicDevice
     AU_SANDBOX_SAFE             TRUE)
 
-juce_add_binary_data(AoiYumeSkinData
-    SOURCES
-        Resources/AoiYumeBlueDream.png)
-
 target_sources(EONDS50 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
@@ -47,7 +43,6 @@ target_compile_definitions(EONDS50 PUBLIC
 
 target_link_libraries(EONDS50
     PRIVATE
-        AoiYumeSkinData
         x10::dsp
         x10::sf2
         x10::instrument

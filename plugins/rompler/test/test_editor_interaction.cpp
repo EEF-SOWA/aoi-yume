@@ -201,6 +201,21 @@ TEST_CASE ("stepper moves exactly one authored step per wheel notch", "[ui][inte
 
     stepper.mouseWheelMove (mouseEvent (stepper, 32.0f), wheel (-0.1f));
     REQUIRE (polyphony.get() == 16);
+
+    // Dragging on the -/+ edge of the stepper must not add a spurious click step on release.
+    const auto plusPos = juce::Point<float> (80.0f, 32.0f);
+    const auto dragEndPos = juce::Point<float> (80.0f, 12.0f);
+    auto src = juce::Desktop::getInstance().getMainMouseSource();
+    const auto now = juce::Time::getCurrentTime();
+    stepper.mouseDown (juce::MouseEvent (src, plusPos, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &stepper, &stepper, now, plusPos, now, 1, false));
+    stepper.mouseDrag (juce::MouseEvent (src, dragEndPos, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         &stepper, &stepper, now, plusPos, now, 1, true));
+    const int afterDrag = polyphony.get();
+    REQUIRE (afterDrag > 16);
+    stepper.mouseUp (juce::MouseEvent (src, dragEndPos, {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                       &stepper, &stepper, now, plusPos, now, 1, true));
+    REQUIRE (polyphony.get() == afterDrag);
 }
 
 TEST_CASE ("peak meter latches a clip until it is clicked", "[ui][interaction]")
@@ -682,14 +697,16 @@ TEST_CASE ("the tab walk follows the panel left to right, not the control array"
         return {};
     };
 
+    const auto envAttack = entryFor ("Envelope Attack");
     const auto chorusRate = entryFor ("CHORUS RATE");
     const auto feedback = entryFor ("PING-PONG FEEDBACK");
     const auto delayMix = entryFor ("DELAY MIX");
+    REQUIRE_FALSE (envAttack.isEmpty());
     REQUIRE_FALSE (chorusRate.isEmpty());
     REQUIRE_FALSE (feedback.isEmpty());
     REQUIRE_FALSE (delayMix.isEmpty());
 
     REQUIRE (chorusRate.getX() < feedback.getX());
     REQUIRE (feedback.getX() < delayMix.getX());
-    REQUIRE (chorusRate.getY() < feedback.getY());
+    REQUIRE (envAttack.getY() < chorusRate.getY());
 }

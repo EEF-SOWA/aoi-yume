@@ -7,11 +7,11 @@ namespace aod
 
 namespace
 {
-const juce::Colour overlayBackground { 0xf2151e27 };
-const juce::Colour overlayPanel { 0xff313e4a };
-const juce::Colour overlayText { 0xfffbf8e9 };
-const juce::Colour overlayMuted { 0xffb3c2cc };
-const juce::Colour overlayAccent { 0xff5ad2e6 };
+const juce::Colour overlayBackground { 0xf2090e14 };
+const juce::Colour overlayPanel { 0xff151f2a };
+const juce::Colour overlayText { 0xffede8d8 };
+const juce::Colour overlayMuted { 0xff8fa3b3 };
+const juce::Colour overlayAccent { 0xff6cc2dc };
 }
 
 PresetBrowserOverlay::PresetBrowserOverlay (PresetLibrary& library)
