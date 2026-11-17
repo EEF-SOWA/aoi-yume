@@ -1829,21 +1829,36 @@ void EnvelopeGraph::paint (juce::Graphics& g)
     g.setColour (theme::displayOn);
     g.strokePath (curve, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved));
 
-    static constexpr const char* names[] = { "A", "D", "S", "R" };
-    for (int i = 0; i < 4; ++i)
+    // Three handles sit on the anchors whose position encodes their value:
+    // the peak (A), the decay end (D) and the release end (R). The sustain
+    // level is the height of the decay end, so it is dragged on D vertically.
+    const auto drawHandle = [&] (juce::Point<float> p, int stage)
     {
-        const auto p = pointFor (i, plot);
-        const bool active = (i == activeStage_);
+        const bool active = (stage == activeStage_);
         g.setColour (juce::Colour (0xa0000000));
         g.fillEllipse (p.x - 4.0f, p.y - 3.5f, 8.0f, 8.0f);
         g.setColour (active ? theme::hot : theme::knobCream);
         g.fillEllipse (p.x - 3.2f, p.y - 3.2f, 6.4f, 6.4f);
+    };
+    drawHandle (pointFor (1, plot), 1);
+    drawHandle (pointFor (2, plot), 2);
+    drawHandle (pointFor (3, plot), 3);
 
-        g.setColour (theme::inkSoft.withAlpha (0.8f));
-        g.setFont (makeFont (7.6f, true));
-        g.drawText (names[i], juce::Rectangle<float> (p.x - 8.0f, area.getBottom() - 11.5f, 16.0f, 10.0f),
+    const auto pA = pointFor (1, plot);
+    const auto pD = pointFor (2, plot);
+    const auto pR = pointFor (3, plot);
+
+    g.setColour (theme::inkSoft.withAlpha (0.8f));
+    g.setFont (makeFont (7.6f, true));
+    const auto label = [&] (const char* text, float x, float y)
+    {
+        g.drawText (text, juce::Rectangle<float> (x - 8.0f, y, 16.0f, 10.0f),
                     juce::Justification::centred, false);
-    }
+    };
+    label ("A", pA.x, area.getBottom() - 11.5f);
+    label ("D", pD.x, pD.y - 11.0f);
+    label ("S", (pD.x + pR.x) * 0.5f, pD.y - 11.0f);
+    label ("R", pR.x, area.getBottom() - 11.5f);
 }
 
 void EnvelopeGraph::mouseDown (const juce::MouseEvent& e)
@@ -1851,7 +1866,7 @@ void EnvelopeGraph::mouseDown (const juce::MouseEvent& e)
     const auto plot = getLocalBounds().toFloat().reduced (7.0f, 4.0f);
     activeStage_ = -1;
     float best = 14.0f;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 1; i < 4; ++i)
     {
         const auto d = e.position.getDistanceFrom (pointFor (i, plot));
         if (d < best) { best = d; activeStage_ = i; }
@@ -1861,17 +1876,42 @@ void EnvelopeGraph::mouseDown (const juce::MouseEvent& e)
 
 void EnvelopeGraph::mouseDrag (const juce::MouseEvent& e)
 {
-    if (activeStage_ < 0)
+    if (activeStage_ < 1)
         return;
 
     const auto plot = getLocalBounds().toFloat().reduced (7.0f, 4.0f);
-    const auto index = static_cast<size_t> (activeStage_);
-    const auto range = params_[index]->getNormalisableRange();
-    float normalized = activeStage_ == 2
-        ? 1.0f - (e.position.y - plot.getY()) / plot.getHeight()
-        : (e.position.x - plot.getX()) / plot.getWidth();
-    normalized = juce::jlimit (0.0f, 1.0f, normalized);
-    sliders_[index].setValue (range.convertFrom0to1 (normalized), juce::sendNotificationSync);
+    const auto x = (e.position.x - plot.getX()) / juce::jmax (1.0f, plot.getWidth());
+    const auto y = (e.position.y - plot.getY()) / juce::jmax (1.0f, plot.getHeight());
+
+    const auto setNormalised = [this] (size_t index, float value)
+    {
+        const auto& range = params_[index]->getNormalisableRange();
+        sliders_[index].setValue (range.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, value)),
+                                  juce::sendNotificationSync);
+    };
+
+    // pointFor places the handles at these fractions of the plot, so the drag
+    // inverts that placement. Mapping the whole width to one parameter made a
+    // grabbed handle jump to wherever it sat.
+    switch (activeStage_)
+    {
+        case 1:
+            setNormalised (0, (x - 0.18f) / 0.18f);
+            break;
+        case 2:
+        {
+            const float attack = static_cast<float> (params_[0]->convertTo0to1 (
+                static_cast<float> (sliders_[0].getValue())));
+            setNormalised (1, (x - 0.36f - 0.18f * attack) / 0.20f);
+            setNormalised (2, (0.73f - y) / 0.56f);
+            break;
+        }
+        case 3:
+            setNormalised (3, (0.92f - x) / 0.16f);
+            break;
+        default:
+            break;
+    }
     repaint();
 }
 

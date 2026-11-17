@@ -288,6 +288,61 @@ TEST_CASE ("keyboard draws only the notes it is told are sounding", "[ui][intera
     REQUIRE_FALSE (keyboard.isNoteLit (60));
 }
 
+TEST_CASE ("the envelope graph moves the handle under the cursor", "[ui][envelope]")
+{
+    const juce::ScopedJuceInitialiser_GUI gui;
+    aod::RomplerProcessor processor;
+    auto& state = processor.getValueTreeState();
+    auto* attack = state.getParameter (aod::ParamIDs::envAttack);
+    auto* decay = state.getParameter (aod::ParamIDs::envDecay);
+    auto* sustain = state.getParameter (aod::ParamIDs::envSustain);
+    auto* release = state.getParameter (aod::ParamIDs::envRelease);
+    REQUIRE (attack != nullptr);
+    REQUIRE (decay != nullptr);
+
+    aod::EnvelopeGraph graph (*attack, *decay, *sustain, *release);
+    graph.setSize (246, 58);
+
+    attack->setValueNotifyingHost (attack->convertTo0to1 (50.0f));
+
+    const auto plot = graph.getLocalBounds().toFloat().reduced (7.0f, 4.0f);
+    const auto eventAt = [&graph] (float x, float y, bool dragged)
+    {
+        const juce::Point<float> position (x, y);
+        const auto now = juce::Time::getCurrentTime();
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                                 position, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                 &graph, &graph, now, position, now, 1, dragged);
+    };
+
+    const float peakX = plot.getX() + plot.getWidth() * (0.04f + 0.14f + 0.18f * 0.5f);
+    const float peakY = plot.getY() + plot.getHeight() * 0.14f;
+    const double decayBefore = decay->convertFrom0to1 (decay->getValue());
+
+    graph.mouseDown (eventAt (peakX, peakY, false));
+    graph.mouseDrag (eventAt (peakX + 6.0f, peakY, true));
+    graph.mouseUp (eventAt (peakX + 6.0f, peakY, true));
+
+    REQUIRE (attack->convertFrom0to1 (attack->getValue()) > 55.0);
+    REQUIRE (decay->convertFrom0to1 (decay->getValue()) == Catch::Approx (decayBefore).margin (0.01));
+
+    // The decay end is also the sustain handle: a vertical drag lowers the
+    // level while the horizontal position stays put.
+    sustain->setValueNotifyingHost (sustain->convertTo0to1 (100.0f));
+    const float attackNow = attack->getValue(); // getValue() is already normalised.
+    const float cornerX = plot.getX() + plot.getWidth()
+        * (0.04f + 0.14f + 0.18f * attackNow + 0.18f + 0.20f * 0.5f);
+    const float cornerY = plot.getY() + plot.getHeight() * 0.17f;
+    graph.mouseDown (eventAt (cornerX, cornerY, false));
+    graph.mouseDrag (eventAt (cornerX, cornerY + 8.0f, true));
+    graph.mouseUp (eventAt (cornerX, cornerY + 8.0f, true));
+    INFO ("corner " << cornerX << ", " << cornerY
+          << " attack " << attack->convertFrom0to1 (attack->getValue())
+          << " decay " << decay->convertFrom0to1 (decay->getValue())
+          << " sustain " << sustain->convertFrom0to1 (sustain->getValue()));
+    REQUIRE (sustain->convertFrom0to1 (sustain->getValue()) < 90.0);
+}
+
 namespace
 {
 /** Depth-first list of every descendant component of @p root. */

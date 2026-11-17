@@ -174,6 +174,48 @@ TEST_CASE ("a note-on through the processor produces non-silent output", "[sf2][
     REQUIRE (peak > 0.0f);
 }
 
+TEST_CASE ("the envelope attack shapes the onset through the processor", "[sf2][m1][envelope]")
+{
+    if (! testSf2File().existsAsFile())
+        SKIP ("test SF2 corpus not present on this machine");
+
+    aod::SF2Loader loader (static_cast<int> (kSampleRate));
+    REQUIRE (loader.loadFile (testSf2File()));
+    const auto [bank, program] = loader.firstPresetProgram();
+
+    int soundingKey = -1;
+    for (int key = 0; key < 128 && soundingKey < 0; ++key)
+        if (loader.getSample (bank, program, key, 100) != nullptr)
+            soundingKey = key;
+    REQUIRE (soundingKey >= 0);
+
+    const auto firstBlockPeak = [&] (float attackMs)
+    {
+        aod::RomplerProcessor processor;
+        processor.setPlayConfigDetails (0, 2, kSampleRate, kBlockSize);
+        processor.prepareToPlay (kSampleRate, kBlockSize);
+        processor.loadSoundFont (testSf2File());
+        processor.selectPreset (bank, program);
+
+        auto* attack = processor.getValueTreeState().getParameter (aod::ParamIDs::envAttack);
+        REQUIRE (attack != nullptr);
+        attack->setValueNotifyingHost (attack->convertTo0to1 (attackMs));
+
+        juce::AudioBuffer<float> buffer (2, kBlockSize);
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, soundingKey, static_cast<juce::uint8> (100)), 0);
+        processor.processBlock (buffer, midi);
+        return buffer.getMagnitude (0, 0, kBlockSize);
+    };
+
+    // A 100 ms attack is ten times the 10.7 ms block, so the first block must
+    // sit far below the immediate-attack level.
+    const float immediate = firstBlockPeak (0.0f);
+    const float slow = firstBlockPeak (100.0f);
+    INFO ("immediate " << immediate << " slow " << slow);
+    REQUIRE (immediate > slow * 2.0f);
+}
+
 TEST_CASE ("the processor publishes its sounding notes for the keybed", "[sf2][m1][ui]")
 {
     if (! testSf2File().existsAsFile())
