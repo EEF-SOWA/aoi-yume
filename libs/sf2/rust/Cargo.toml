@@ -1,0 +1,17 @@
+[package]
+name = "x10-sf2"
+description = "Rust port of libs/sf2 (SF2 reader and flattener), proven against the C++ by a parity CTest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "x10_sf2_rs" # the C++ library already owns the x10_sf2 target name
+crate-type = ["staticlib", "rlib"]
+
+# The staticlib is linked into C++ test hosts: a panic must never unwind into them.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

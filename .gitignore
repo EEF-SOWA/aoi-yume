@@ -41,3 +41,6 @@ outputs/_crops/
 .vscode/
 # Agent tool permissions are a per-machine choice, not source.
 .commandcode/
+
+# Cargo output of the Rust SF2 port
+libs/sf2/rust/target/
