@@ -88,7 +88,7 @@ f31a22199c496660a0fc979bce487651c64c04c187e345f906d48b1526f08356  Dr._Mario_64_S
    플러그인 테스트는 `plugins/rompler/test`
 3. `pluginval_vst3_strictness10` 통과 — CTest 타깃으로 등록되어 있다
    (`/Applications/pluginval.app`이 없으면 CMake 경고만 내고 이 테스트가 등록되지 않는다)
-4. 호스트 로딩 확인 — 대상 호스트는 Ableton Live 12 Suite.
+4. 호스트 로딩 확인 — 대상 호스트는 REAPER(`~/dev/audio/knowledge/plugin-rules.md`).
    AU는 먼저 `auval -v aumu AoYu EonL`이 통과해야 한다
 5. 실제 청취 확인
 
