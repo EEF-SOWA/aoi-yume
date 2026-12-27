@@ -148,7 +148,7 @@ Results below were run directly on this revision (macOS arm64, `build-plugin`, l
 
 ## License
 
-No open-source or commercial license file (`LICENSE`) is currently present in this repository, and all rights remain reserved by default until a license is explicitly chosen and added.
+Aoi YUME is licensed under the GNU Affero General Public License v3.0 (AGPLv3). See [LICENSE](LICENSE) for details.
 
-- **JUCE (`8.0.14`)**: Fetched via CMake when `X10_BUILD_PLUGINS=ON`. The project's JUCE license tier is still unresolved (`JUCE_DISPLAY_SPLASH_SCREEN` is intentionally left at its default in `plugins/rompler/CMakeLists.txt`).
+- **JUCE (`8.0.14`)**: Fetched via CMake when `X10_BUILD_PLUGINS=ON`, used under the GNU AGPLv3 license.
 - **Optional font documentation**: `docs/fonts/licenses/` includes SIL Open Font License 1.1 texts for user-installed candidate fonts (`IBM Plex Mono`, `IBM Plex Sans Condensed`, `Space Grotesk`), which are not bundled into the plugin binaries.

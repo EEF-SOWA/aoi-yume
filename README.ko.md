@@ -148,7 +148,7 @@ ctest --preset plugin --output-on-failure
 
 ## 라이선스
 
-현재 저장소에는 오픈소스 또는 상용 라이선스 파일(`LICENSE`)이 포함되어 있지 않으며, 라이선스가 명시적으로 선택·추가되기 전까지 모든 권리는 유보됩니다.
+Aoi YUME는 GNU Affero General Public License v3.0(AGPLv3) 라이선스 하에 배포됩니다. 자세한 내용은 [LICENSE](LICENSE)를 참고하시기 바랍니다.
 
-- **JUCE (`8.0.14`)**: `X10_BUILD_PLUGINS=ON` 설정 시 CMake를 통해 내려받습니다. 프로젝트의 JUCE 라이선스 티어는 아직 확정되지 않았습니다(`plugins/rompler/CMakeLists.txt`에서 `JUCE_DISPLAY_SPLASH_SCREEN`을 의도적으로 기본값으로 유지).
+- **JUCE (`8.0.14`)**: `X10_BUILD_PLUGINS=ON` 설정 시 CMake를 통해 내려받으며 GNU AGPLv3 라이선스 하에 사용합니다.
 - **선택 폰트 문서**: `docs/fonts/licenses/`에는 사용자 설치 후보 폰트(`IBM Plex Mono`, `IBM Plex Sans Condensed`, `Space Grotesk`)의 SIL Open Font License 1.1 전문이 포함되어 있으며, 해당 폰트들은 플러그인 바이너리에 번들링되지 않습니다.
