@@ -70,6 +70,7 @@ for spec in "${bundle_specs[@]}"; do
     mkdir -p "$package_root/$format"
     ditto --norsrc --noqtn "$build_root/$format/$bundle_name" "$package_root/$format/$bundle_name"
 done
+cp "$repo_root/tools/INSTALL.txt" "$package_root/INSTALL.txt"
 
 mkdir -p "$dist_root"
 ditto -c -k --norsrc --keepParent "$package_root" "$archive_path"
@@ -89,6 +90,7 @@ manifest="$dist_root/Aoi-YUME-macOS.manifest.txt"
 
 listing="$(unzip -Z1 "$archive_path")"
 [[ "$listing" != *'__MACOSX/'* ]] || { print -u2 "Archive contains __MACOSX metadata"; exit 1; }
+[[ "$listing" == *'Aoi-YUME-macOS/INSTALL.txt'* ]] || { print -u2 "Archive is missing INSTALL.txt"; exit 1; }
 for legacy in \
     'Sonic_Mania_-_Korg_M1_Legacy_Soundfont.sf2' \
     'Live HQ Natural SoundFont GM.sf2' \
