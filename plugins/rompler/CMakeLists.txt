@@ -73,7 +73,12 @@ endif()
 
 # Our own sources are held to the same bar as x10_dsp, minus the numeric
 # warnings that JUCE's own headers do not compile cleanly under.
-target_compile_options(EONDS50 PRIVATE -Wall -Wextra -Wpedantic -Werror -Wshadow)
+# MSVC rejects the GNU flags.
+if(MSVC)
+    target_compile_options(EONDS50 PRIVATE /W4)
+else()
+    target_compile_options(EONDS50 PRIVATE -Wall -Wextra -Wpedantic -Werror -Wshadow)
+endif()
 
 # --------------------------------------------------------------------------
 # Bundled SoundFonts

@@ -11,16 +11,21 @@ target_compile_features(x10_dsp INTERFACE cxx_std_20)
 add_library(x10_strict INTERFACE)
 add_library(x10::strict ALIAS x10_strict)
 
-target_compile_options(x10_strict INTERFACE
-    -Wall
-    -Wextra
-    -Wpedantic
-    -Werror
-    -Wshadow
-    -Wconversion
-    -Wdouble-promotion      # catches accidental float -> double in the audio path
-    -Wfloat-equal
-)
+# MSVC rejects the GNU flags.
+if(MSVC)
+    target_compile_options(x10_strict INTERFACE /W4)
+else()
+    target_compile_options(x10_strict INTERFACE
+        -Wall
+        -Wextra
+        -Wpedantic
+        -Werror
+        -Wshadow
+        -Wconversion
+        -Wdouble-promotion      # catches accidental float -> double in the audio path
+        -Wfloat-equal
+    )
+endif()
 
 if(X10_SANITIZE)
     target_compile_options(x10_strict INTERFACE
