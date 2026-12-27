@@ -137,7 +137,7 @@ package_sha256="$(shasum -a 256 "$pkg_path" | awk '{print $1}')"
 manifest="$dist_root/Aoi-YUME-macOS.pkg.manifest.txt"
 {
     print "Product: Aoi YUME"
-    print "Vendor: EON LAB"
+    print "Vendor: EON Audio"
     print "Package: $pkg_path"
     print "PackageIdentifier: $pkg_identifier"
     print "PackageVersion: $pkg_version"

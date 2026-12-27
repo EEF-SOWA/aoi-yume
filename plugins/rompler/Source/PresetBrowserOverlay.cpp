@@ -7,10 +7,10 @@ namespace aod
 
 namespace
 {
-const juce::Colour overlayBackground { 0xf2090e14 };
-const juce::Colour overlayPanel { 0xff151f2a };
-const juce::Colour overlayText { 0xffede8d8 };
-const juce::Colour overlayMuted { 0xff8fa3b3 };
+const juce::Colour overlayBackground { 0xf2080d13 };
+const juce::Colour overlayPanel { 0xff16202b };
+const juce::Colour overlayText { 0xfff0ebdc };
+const juce::Colour overlayMuted { 0xffa7bac9 };
 const juce::Colour overlayAccent { 0xff6cc2dc };
 }
 
@@ -21,23 +21,30 @@ PresetBrowserOverlay::PresetBrowserOverlay (PresetLibrary& library)
     setInterceptsMouseClicks (true, true);
 
     title_.setText ("PRESET LIBRARY", juce::dontSendNotification);
-    title_.setFont (juce::Font (juce::FontOptions (18.0f, juce::Font::bold)));
+    title_.setFont (juce::Font (juce::FontOptions ("Avenir Next", 16.0f, juce::Font::bold)));
     title_.setColour (juce::Label::textColourId, overlayText);
     addAndMakeVisible (title_);
 
     searchEditor_.setTextToShowWhenEmpty ("SEARCH PRESETS", overlayMuted);
-    searchEditor_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff151e27));
+    searchEditor_.setFont (juce::Font (juce::FontOptions ("Avenir Next", 12.5f, juce::Font::plain)));
+    searchEditor_.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff081018));
     searchEditor_.setColour (juce::TextEditor::textColourId, overlayText);
+    searchEditor_.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff2c3d4f));
+    searchEditor_.setColour (juce::TextEditor::focusedOutlineColourId, overlayAccent);
     searchEditor_.onTextChange = [this] { applyQuery(); };
     addAndMakeVisible (searchEditor_);
 
     categoryBox_.addItem ("ALL CATEGORIES", 1);
+    categoryBox_.setColour (juce::ComboBox::backgroundColourId, juce::Colour (0xff081018));
+    categoryBox_.setColour (juce::ComboBox::textColourId, overlayText);
+    categoryBox_.setColour (juce::ComboBox::arrowColourId, overlayAccent);
+    categoryBox_.setColour (juce::ComboBox::outlineColourId, juce::Colour (0xff2c3d4f));
     categoryBox_.onChange = [this] { applyQuery(); };
     addAndMakeVisible (categoryBox_);
 
-    list_.setRowHeight (36);
-    list_.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff171f28));
-    list_.setColour (juce::ListBox::outlineColourId, overlayAccent.withAlpha (0.35f));
+    list_.setRowHeight (40);
+    list_.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff081018));
+    list_.setColour (juce::ListBox::outlineColourId, juce::Colour (0xff2c3d4f));
     addAndMakeVisible (list_);
 
     upButton_.onClick = [this]
@@ -63,6 +70,7 @@ PresetBrowserOverlay::PresetBrowserOverlay (PresetLibrary& library)
 
     dirtyPrompt_.setText ("UNSAVED CHANGES", juce::dontSendNotification);
     dirtyPrompt_.setColour (juce::Label::textColourId, overlayText);
+    dirtyPrompt_.setMinimumHorizontalScale (0.78f);
     addAndMakeVisible (dirtyPrompt_);
     setDirty (false);
     refresh();
@@ -123,22 +131,28 @@ int PresetBrowserOverlay::getNumRows()
 void PresetBrowserOverlay::paintListBoxItem (int rowNumber, juce::Graphics& g, int width,
                                              int height, bool rowIsSelected)
 {
-    juce::ignoreUnused (height);
     if (rowNumber < 0 || rowNumber >= getNumRows())
         return;
     const auto& row = *rows_[static_cast<std::size_t> (rowNumber)];
-    g.fillAll (rowIsSelected ? overlayAccent.withAlpha (0.22f) : juce::Colour (0xff171f28));
+    g.fillAll (rowIsSelected ? overlayAccent.withAlpha (0.22f)
+                             : ((rowNumber % 2 != 0) ? juce::Colour (0xff0c151f) : juce::Colour (0xff081018)));
+    if (rowIsSelected)
+    {
+        g.setColour (overlayAccent);
+        g.fillRect (0, 2, 3, height - 4);
+    }
     g.setColour (overlayText);
-    g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+    g.setFont (juce::Font (juce::FontOptions ("Avenir Next", 12.5f, juce::Font::bold)));
     g.drawText (row.document.name.isEmpty() ? "UNTITLED" : row.document.name,
-                12, 3, width - 120, 18, juce::Justification::centredLeft, true);
+                12, 4, width - 120, 18, juce::Justification::centredLeft, true);
     g.setColour (overlayMuted);
-    g.setFont (juce::Font (juce::FontOptions (10.0f)));
-    const auto detail = row.document.category + "  ·  " +
+    g.setFont (juce::Font (juce::FontOptions ("Avenir Next", 10.5f, juce::Font::plain)));
+    const auto sep = juce::String::fromUTF8 ("  \xc2\xb7  ");
+    const auto detail = row.document.category + sep +
                         juce::String (row.document.bank) + ":" + juce::String (row.document.program) +
                         (row.document.source == PresetSource::factory ? "  FACTORY" : "  USER") +
-                        (row.soundFontMissing ? "  ·  RELINK" : "");
-    g.drawText (detail, 12, 20, width - 24, 13, juce::Justification::centredLeft, true);
+                        (row.soundFontMissing ? (sep + "RELINK") : "");
+    g.drawText (detail, 12, 22, width - 24, 15, juce::Justification::centredLeft, true);
 }
 
 void PresetBrowserOverlay::selectedRowsChanged (int lastRowChanged)
@@ -207,31 +221,42 @@ void PresetBrowserOverlay::paint (juce::Graphics& g)
 
 void PresetBrowserOverlay::resized()
 {
-    auto area = getLocalBounds().reduced (42);
-    title_.setBounds (area.removeFromTop (30));
-    auto filters = area.removeFromTop (34);
-    searchEditor_.setBounds (filters.removeFromLeft (250));
+    auto area = getLocalBounds().reduced (40);
+    title_.setBounds (area.removeFromTop (32));
+    area.removeFromTop (4);
+    auto filters = area.removeFromTop (32);
+    searchEditor_.setBounds (filters.removeFromLeft (256));
     filters.removeFromLeft (8);
-    categoryBox_.setBounds (filters.removeFromLeft (190));
-    area.removeFromTop (10);
+    categoryBox_.setBounds (filters.removeFromLeft (192));
+    area.removeFromTop (12);
     auto footer = area.removeFromBottom (36);
+    area.removeFromBottom (8);
     list_.setBounds (area);
-    upButton_.setBounds (footer.removeFromLeft (62));
-    footer.removeFromLeft (6);
-    downButton_.setBounds (footer.removeFromLeft (70));
-    footer.removeFromLeft (6);
-    enterButton_.setBounds (footer.removeFromLeft (82));
-    footer.removeFromLeft (6);
-    escapeButton_.setBounds (footer.removeFromLeft (82));
+
+    constexpr int fullDirtyWidth = 736;
+    const float scale = (dirty_ && footer.getWidth() > 0 && footer.getWidth() < fullDirtyWidth)
+        ? static_cast<float> (footer.getWidth()) / static_cast<float> (fullDirtyWidth)
+        : 1.0f;
+    const auto W = [scale] (int px) { return juce::jmax (1, juce::roundToInt (static_cast<float> (px) * scale)); };
+    const auto G = [scale] (int px) { return juce::jmax (4, juce::roundToInt (static_cast<float> (px) * scale)); };
+
+    upButton_.setBounds (footer.removeFromLeft (W (64)));
+    footer.removeFromLeft (G (8));
+    downButton_.setBounds (footer.removeFromLeft (W (72)));
+    footer.removeFromLeft (G (8));
+    enterButton_.setBounds (footer.removeFromLeft (W (84)));
+    footer.removeFromLeft (G (8));
+    escapeButton_.setBounds (footer.removeFromLeft (W (84)));
     if (dirty_)
     {
-        dirtyPrompt_.setBounds (footer.removeFromLeft (140));
-        footer.removeFromLeft (6);
-        saveButton_.setBounds (footer.removeFromLeft (70));
-        footer.removeFromLeft (6);
-        discardButton_.setBounds (footer.removeFromLeft (88));
-        footer.removeFromLeft (6);
-        cancelButton_.setBounds (footer.removeFromLeft (74));
+        footer.removeFromLeft (G (12));
+        dirtyPrompt_.setBounds (footer.removeFromLeft (W (136)));
+        footer.removeFromLeft (G (8));
+        saveButton_.setBounds (footer.removeFromLeft (W (72)));
+        footer.removeFromLeft (G (8));
+        discardButton_.setBounds (footer.removeFromLeft (W (88)));
+        footer.removeFromLeft (G (8));
+        cancelButton_.setBounds (scale < 1.0f ? footer : footer.removeFromLeft (76));
     }
 }
 

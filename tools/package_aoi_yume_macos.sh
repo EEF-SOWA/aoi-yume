@@ -77,7 +77,7 @@ ditto -c -k --norsrc --keepParent "$package_root" "$archive_path"
 manifest="$dist_root/Aoi-YUME-macOS.manifest.txt"
 {
     print "Product: Aoi YUME"
-    print "Vendor: EON LAB"
+    print "Vendor: EON Audio"
     print "Archive: $archive_path"
     for spec in "${bundle_specs[@]}"; do
         format="${spec%%|*}"

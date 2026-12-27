@@ -20,12 +20,14 @@ class DeckLookAndFeel final : public juce::LookAndFeel_V4
 public:
     juce::Font getComboBoxFont (juce::ComboBox&) override
     {
-        return makeFont (9.5f, true);
+        return makeFont (theme::type::caption, true);
     }
 
     void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
     {
-        label.setBounds (8, 1, juce::jmax (1, box.getWidth() - 22), juce::jmax (1, box.getHeight() - 2));
+        label.setBounds (theme::space::s8, 1,
+                         juce::jmax (1, box.getWidth() - 24),
+                         juce::jmax (1, box.getHeight() - 2));
         label.setFont (getComboBoxFont (box));
     }
 
@@ -36,9 +38,11 @@ public:
                                                     static_cast<float> (width),
                                                     static_cast<float> (height)).reduced (0.5f);
         g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
-        g.fillRoundedRectangle (bounds, 4.0f);
+        g.fillRoundedRectangle (bounds, theme::radius::sm);
+        g.setColour (juce::Colour (0x26000000));
+        g.drawHorizontalLine (1, bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
         g.setColour (box.findColour (juce::ComboBox::outlineColourId));
-        g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+        g.drawRoundedRectangle (bounds, theme::radius::sm, 1.0f);
 
         const float cx = static_cast<float> (width) - 12.0f;
         const float cy = static_cast<float> (height) * 0.5f;
@@ -48,6 +52,46 @@ public:
         arrow.lineTo (cx + 3.2f, cy - 1.5f);
         g.setColour (box.findColour (juce::ComboBox::arrowColourId));
         g.strokePath (arrow, juce::PathStrokeType (1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& button,
+                               const juce::Colour&, bool isHighlighted, bool isDown) override
+    {
+        const auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
+        const auto fill = isDown          ? theme::mintDeep.withAlpha (0.60f)
+                        : isHighlighted   ? juce::Colour (0xff1d3447)
+                                          : juce::Colour (0xff142331);
+        g.setColour (fill);
+        g.fillRoundedRectangle (bounds, theme::radius::sm);
+        g.setColour (juce::Colour (0x1cffffff));
+        g.drawHorizontalLine (1, bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
+        g.setColour (isHighlighted ? theme::mint : theme::panelEdgeHi);
+        g.drawRoundedRectangle (bounds, theme::radius::sm, 1.0f);
+    }
+
+    juce::Font getTextButtonFont (juce::TextButton&, int) override
+    {
+        return makeFont (theme::type::label, true);
+    }
+
+    void drawButtonText (juce::Graphics& g, juce::TextButton& button,
+                         bool, bool) override
+    {
+        g.setFont (makeFont (theme::type::label, true));
+        g.setColour (theme::ink);
+        g.drawFittedText (button.getButtonText(),
+                          button.getLocalBounds().reduced (4, 1),
+                          juce::Justification::centred, 1, 0.85f);
+    }
+
+    void drawTextEditorOutline (juce::Graphics& g, int width, int height,
+                                juce::TextEditor& editor) override
+    {
+        const auto bounds = juce::Rectangle<float> (0.0f, 0.0f,
+                                                    static_cast<float> (width),
+                                                    static_cast<float> (height)).reduced (0.5f);
+        g.setColour (editor.hasKeyboardFocus (true) ? theme::mint : theme::panelEdge);
+        g.drawRoundedRectangle (bounds, theme::radius::sm, 1.0f);
     }
 
     void drawScrollbar (juce::Graphics& g, juce::ScrollBar&, int x, int y, int width, int height,
@@ -71,6 +115,50 @@ public:
         g.fillRoundedRectangle (thumb, 2.5f);
     }
 };
+
+/** Draw a consistent 45-deg top-left lit module plate. */
+void drawLitPlate (juce::Graphics& g, juce::Rectangle<float> bounds, float radius,
+                   juce::Colour baseFill, juce::Colour borderCol, bool subtleSheen)
+{
+    if (subtleSheen)
+    {
+        juce::ColourGradient sheen (baseFill.brighter (0.045f), bounds.getTopLeft(),
+                                    baseFill.darker (0.06f), bounds.getBottomRight(), false);
+        g.setGradientFill (sheen);
+    }
+    else
+    {
+        g.setColour (baseFill);
+    }
+    g.fillRoundedRectangle (bounds, radius);
+
+    // 45-deg top-left specular rim highlight.
+    g.setColour (juce::Colour (0x18ffffff));
+    g.drawHorizontalLine (juce::roundToInt (bounds.getY() + 1.0f),
+                          bounds.getX() + radius, bounds.getRight() - radius);
+    g.setColour (borderCol);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), radius, 1.0f);
+}
+
+/** Draw a recessed obsidian display well with top inner shadow. */
+void drawRecessedWell (juce::Graphics& g, juce::Rectangle<float> bounds, float radius,
+                       juce::Colour borderCol)
+{
+    g.setColour (theme::displayBg);
+    g.fillRoundedRectangle (bounds, radius);
+    g.setColour (juce::Colour (0x50000000));
+    g.drawHorizontalLine (juce::roundToInt (bounds.getY() + 1.0f),
+                          bounds.getX() + radius, bounds.getRight() - radius);
+    g.setColour (borderCol);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), radius, 1.0f);
+}
+
+/** Scale typography smoothly down at min window size while holding rubric >= 10.5 px at 100%. */
+float responsiveFontPt (float designPt, float componentScale) noexcept
+{
+    const float clamped = juce::jlimit (0.86f, 1.30f, componentScale);
+    return juce::jmax (9.5f, designPt * clamped);
+}
 
 template <typename Child>
 void publishAccessibleNode (Child& child, juce::Component& host,
@@ -215,51 +303,82 @@ bool presetStateEqual (const PresetDocument& a, const PresetDocument& b)
 // SectionBox
 // ============================================================================
 
-SectionBox::SectionBox (const juce::String& title, const juce::String& subtitle)
+SectionBox::SectionBox (const juce::String& title, const juce::String& subtitle, Tier tier)
+    : tier_ (tier)
 {
     addAndMakeVisible (title_);
     title_.setText (title, juce::dontSendNotification);
     title_.setJustificationType (juce::Justification::centredLeft);
-    title_.setColour (juce::Label::textColourId, theme::ink);
-    title_.setFont (makeFont (9.5f, true));
+    title_.setColour (juce::Label::textColourId,
+                      tier_ == Tier::utility ? theme::inkSoft : theme::ink);
+    title_.setFont (makeFont (theme::type::label, true));
 
     if (subtitle.isNotEmpty())
     {
         addAndMakeVisible (subtitle_);
         subtitle_.setText (subtitle, juce::dontSendNotification);
         subtitle_.setJustificationType (juce::Justification::centredRight);
-        subtitle_.setColour (juce::Label::textColourId, theme::inkSoft);
-        subtitle_.setFont (makeFont (8.2f, false));
+        subtitle_.setColour (juce::Label::textColourId, theme::inkMuted);
+        subtitle_.setFont (makeFont (theme::type::caption, false));
     }
 }
 
 SectionBox::~SectionBox() = default;
 
+void SectionBox::setUiScale (float scale)
+{
+    uiScale_ = juce::jlimit (0.5f, 3.0f, scale);
+    resized();
+    repaint();
+}
+
 void SectionBox::resized()
 {
     const int boxW = getWidth();
-    title_.setBounds (20, 3, 84, 16);
+    const float s = uiScale_;
+    const float titlePt = juce::jmax (9.0f, theme::type::label * s);
+    const float subPt   = juce::jmax (8.5f, theme::type::caption * s);
+    title_.setFont (makeFont (titlePt, true));
+    const int titleX = juce::roundToInt (20.0f * s);
+    const int titleW = juce::roundToInt (108.0f * s);
+    title_.setBounds (titleX, juce::roundToInt (4.0f * s), titleW, juce::roundToInt (18.0f * s));
     if (subtitle_.isVisible())
-        subtitle_.setBounds (102, 4, juce::jmax (0, boxW - 112), 14);
+    {
+        subtitle_.setFont (makeFont (subPt, false));
+        const int subX = juce::roundToInt (124.0f * s);
+        const int rightMargin = juce::roundToInt (10.0f * s);
+        subtitle_.setBounds (subX, juce::roundToInt (5.0f * s),
+                             juce::jmax (0, boxW - subX - rightMargin),
+                             juce::roundToInt (16.0f * s));
+    }
 }
 
 void SectionBox::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
-    g.setColour (theme::panel);
-    g.fillRoundedRectangle (bounds, 6.0f);
+    const float s = uiScale_;
+    const auto baseFill = (tier_ == Tier::primary)   ? theme::panelPrimary
+                        : (tier_ == Tier::utility)   ? theme::panelUtility
+                                                     : theme::panel;
+    const auto edgeCol  = (tier_ == Tier::primary)   ? theme::panelEdgeHi
+                                                     : theme::panelEdge;
+    drawLitPlate (g, bounds, theme::radius::md * s, baseFill, edgeCol, tier_ != Tier::utility);
 
-    g.setColour (juce::Colour (0x18ffffff));
-    g.drawHorizontalLine (1, 6.0f, bounds.getWidth() - 6.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
-
-    // Celadon square pip + hairline rule under the header.
-    g.setColour (theme::mint);
-    g.fillRoundedRectangle (10.0f, 8.5f, 4.5f, 4.5f, 1.0f);
+    // Accent anchor bar (vertical bar on primary, subtle pip on secondary/utility).
+    if (tier_ == Tier::primary)
+    {
+        g.setColour (theme::mint);
+        g.fillRoundedRectangle (10.0f * s, 7.0f * s, 3.0f * s, 11.0f * s, 1.5f * s);
+    }
+    else
+    {
+        g.setColour (tier_ == Tier::utility ? theme::mintDeep : theme::mint.withAlpha (0.80f));
+        g.fillRoundedRectangle (10.0f * s, 10.0f * s, 4.5f * s, 4.5f * s, 1.2f * s);
+    }
 
     g.setColour (theme::panelRule);
-    g.drawLine (10.0f, 21.5f, bounds.getWidth() - 10.0f, 21.5f, 1.0f);
+    const float ruleY = 24.5f * s;
+    g.drawLine (10.0f * s, ruleY, bounds.getWidth() - 10.0f * s, ruleY, juce::jmax (1.0f, s));
 }
 
 // ============================================================================
@@ -269,25 +388,35 @@ void SectionBox::paint (juce::Graphics& g)
 void HardwareButton::paintButton (juce::Graphics& g, bool isMouseOverButton, bool isButtonDown)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-    const auto fill = isButtonDown        ? theme::mintDeep.withAlpha (0.55f)
-                    : isMouseOverButton ? juce::Colour (0xff1d3345)
-                                        : juce::Colour (0xff142432);
-    g.setColour (fill);
-    g.fillRoundedRectangle (bounds, 4.0f);
-    g.setColour (isMouseOverButton ? theme::mint : theme::mintDeep);
-    g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+    const auto fill = isButtonDown        ? theme::mintDeep.withAlpha (0.60f)
+                    : isMouseOverButton   ? juce::Colour (0xff1e374b)
+                                          : juce::Colour (0xff152534);
+    juce::ColourGradient grad (fill.brighter (0.06f), bounds.getTopLeft(),
+                               fill.darker (0.08f), bounds.getBottomRight(), false);
+    g.setGradientFill (grad);
+    g.fillRoundedRectangle (bounds, theme::radius::sm);
 
-    g.setFont (makeFont (9.2f, true));
-    g.setColour (theme::ink);
-    g.drawText (getButtonText(), bounds, juce::Justification::centred, false);
+    g.setColour (juce::Colour (0x1effffff));
+    g.drawHorizontalLine (1, bounds.getX() + 4.0f, bounds.getRight() - 4.0f);
+    g.setColour (isMouseOverButton ? theme::mint : theme::panelEdgeHi);
+    g.drawRoundedRectangle (bounds, theme::radius::sm, 1.0f);
+
+    const float fontScale = juce::jlimit (0.86f, 1.25f, static_cast<float> (getHeight()) / 28.0f);
+    g.setFont (makeFont (responsiveFontPt (theme::type::label, fontScale), true));
+    g.setColour (isMouseOverButton ? theme::mintGlow : theme::ink);
+    g.drawFittedText (getButtonText(), bounds.reduced (4.0f, 1.0f).toNearestInt(),
+                      juce::Justification::centred, 1, 0.85f);
+
+    if (hasKeyboardFocus (true))
+        drawControlFocusRing (g, getLocalBounds());
 }
 
 // ============================================================================
 // Knob
 // ============================================================================
 
-Knob::Knob (juce::RangedAudioParameter& param, bool hot)
-    : param_ (param), hot_ (hot)
+Knob::Knob (juce::RangedAudioParameter& param, bool hot, Tier tier)
+    : param_ (param), tier_ (tier), hot_ (hot)
 {
     slider_.setSliderStyle (juce::Slider::RotaryVerticalDrag);
     slider_.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -314,8 +443,8 @@ Knob::Knob (juce::RangedAudioParameter& param, bool hot)
     name_.setText (param.getName (32), juce::dontSendNotification);
     name_.setJustificationType (juce::Justification::centred);
     name_.setColour (juce::Label::textColourId, theme::inkSoft);
-    name_.setFont (makeFont (8.6f, true));
-    name_.setMinimumHorizontalScale (0.72f);
+    name_.setFont (makeFont (theme::type::caption, true));
+    name_.setMinimumHorizontalScale (0.78f);
 
     refreshInitState();
     setSize (70, 68);
@@ -323,6 +452,8 @@ Knob::Knob (juce::RangedAudioParameter& param, bool hot)
 
 Knob::~Knob()
 {
+    stopTimer();
+    cancelPendingUpdate();
     param_.removeListener (this);
 }
 
@@ -425,13 +556,31 @@ void Knob::paintOverChildren (juce::Graphics& g)
 void Knob::focusGained (juce::Component::FocusChangeType) { repaint(); }
 void Knob::focusLost (juce::Component::FocusChangeType)   { repaint(); }
 
+void Knob::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void Knob::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
+}
+
 void Knob::paint (juce::Graphics& g)
 {
     const float w = static_cast<float> (getWidth());
     const float h = static_cast<float> (getHeight());
-    const float legendH = 13.0f;
-    const float dialSpaceH = juce::jmax (28.0f, h - legendH - 2.0f);
-    const float capDiameter = juce::jlimit (22.0f, 44.0f, juce::jmin (w - 16.0f, dialSpaceH - 12.0f));
+    const float scaleHint = juce::jlimit (0.85f, 1.30f, h / 66.0f);
+    const float legendH = juce::jmax (13.0f, 15.0f * scaleHint);
+    const float dialSpaceH = juce::jmax (26.0f, h - legendH - 2.0f);
+
+    const float maxCap = (tier_ == Tier::hero)    ? 50.0f
+                       : (tier_ == Tier::utility) ? 36.0f
+                                                  : 41.0f;
+    const float capDiameter = juce::jlimit (22.0f, maxCap,
+                                            juce::jmin (w - 16.0f, dialSpaceH - 11.0f));
     const float cy = 2.0f + dialSpaceH * 0.5f + (pressed_ ? 0.6f : 0.0f);
     const auto cap = juce::Rectangle<float> (w * 0.5f - capDiameter * 0.5f,
                                              cy - capDiameter * 0.5f,
@@ -441,8 +590,10 @@ void Knob::paint (juce::Graphics& g)
 
     const float unit = juce::jlimit (0.0f, 1.0f,
                                      static_cast<float> (param_.convertTo0to1 (static_cast<float> (slider_.getValue()))));
-    const auto accent = hot_ ? theme::hot : theme::mint;
-    const auto activeAccent = atInit_ ? theme::mintGlow.withAlpha (0.85f) : accent;
+    const auto vibrantAccent = hot_ ? theme::hot : theme::mint;
+    const auto calmAccent    = hot_ ? theme::hotSubtle.brighter (0.18f) : theme::mintDeep;
+    // Untouched init controls recede calmly; tweaked or hovered controls carry emphasis.
+    const auto activeAccent  = (! atInit_ || hovered_ || pressed_) ? vibrantAccent : calmAccent;
 
     // 264-degree arc track (clockwise from 12 o'clock).
     constexpr float kMaxSweepDeg = 132.0f;
@@ -450,20 +601,32 @@ void Knob::paint (juce::Graphics& g)
     const float endRad   = juce::degreesToRadians (kMaxSweepDeg);
     const float valDeg   = (unit * 2.0f - 1.0f) * kMaxSweepDeg;
     const float valRad   = juce::degreesToRadians (valDeg);
-    const float arcR     = radius + 4.5f;
+    const float arcR     = radius + (tier_ == Tier::hero ? 5.5f : 4.5f);
 
-    juce::Path track;
-    track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startRad, endRad, true);
-    g.setColour (theme::panelRule.brighter (0.12f));
-    g.strokePath (track, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    // Subtle start, center, end calibration ticks around the arc track.
+    const auto drawTick = [&] (float angleRad, float len, float alpha)
+    {
+        const float tx = std::sin (angleRad);
+        const float ty = -std::cos (angleRad);
+        g.setColour (theme::inkMuted.withAlpha (alpha));
+        g.drawLine (centre.x + tx * (arcR + 1.2f), centre.y + ty * (arcR + 1.2f),
+                    centre.x + tx * (arcR + 1.2f + len), centre.y + ty * (arcR + 1.2f + len), 1.0f);
+    };
+    const float tickLen = (tier_ == Tier::hero) ? 3.2f : 2.2f;
+    drawTick (startRad, tickLen, 0.55f);
+    drawTick (endRad, tickLen, 0.55f);
 
     const auto range = param_.getNormalisableRange();
     const bool isBipolar = range.start < 0.0f && range.end > 0.0f;
-    if (isBipolar)
-    {
-        g.setColour (theme::inkSoft.withAlpha (0.7f));
-        g.drawLine (centre.x, centre.y - arcR - 2.2f, centre.x, centre.y - arcR + 1.2f, 1.1f);
-    }
+    if (isBipolar || tier_ == Tier::hero)
+        drawTick (0.0f, tickLen + 0.6f, isBipolar ? 0.85f : 0.45f);
+
+    juce::Path track;
+    track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, startRad, endRad, true);
+    g.setColour (theme::panelRule.brighter (0.14f));
+    g.strokePath (track, juce::PathStrokeType (tier_ == Tier::hero ? 2.4f : 1.9f,
+                                               juce::PathStrokeType::curved,
+                                               juce::PathStrokeType::rounded));
 
     const float arcFrom = isBipolar ? juce::jmin (0.0f, valRad) : startRad;
     const float arcTo   = isBipolar ? juce::jmax (0.0f, valRad) : valRad;
@@ -471,57 +634,91 @@ void Knob::paint (juce::Graphics& g)
     {
         juce::Path activeArc;
         activeArc.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f, arcFrom, arcTo, true);
-        g.setColour (activeAccent.withAlpha (0.90f));
-        g.strokePath (activeArc, juce::PathStrokeType (2.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        if (! atInit_ || hovered_)
+        {
+            g.setColour (activeAccent.withAlpha (0.20f));
+            g.strokePath (activeArc, juce::PathStrokeType (tier_ == Tier::hero ? 5.0f : 4.0f,
+                                                           juce::PathStrokeType::curved,
+                                                           juce::PathStrokeType::rounded));
+        }
+        g.setColour (activeAccent.withAlpha (atInit_ && ! hovered_ ? 0.82f : 0.96f));
+        g.strokePath (activeArc, juce::PathStrokeType (tier_ == Tier::hero ? 2.7f : 2.1f,
+                                                       juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
     }
 
-    // Recessed dark socket & soft shadow.
+    // 45-deg top-left cast drop shadow + recessed socket.
+    g.setColour (juce::Colour (0x66000000));
+    g.fillEllipse (cap.expanded (1.8f).translated (1.4f, 2.0f));
     g.setColour (theme::knobWell);
-    g.fillEllipse (cap.expanded (1.8f).translated (0.0f, 1.2f));
+    g.fillEllipse (cap.expanded (1.4f));
 
-    // Matte phenolic cap.
-    juce::ColourGradient capGrad (theme::knobCapHi.withAlpha (0.55f), cap.getTopLeft(),
+    // Matte phenolic cap lit from 45-deg top-left.
+    const auto topCol = hovered_ ? theme::knobCapHi.brighter (0.14f) : theme::knobCapHi;
+    juce::ColourGradient capGrad (topCol, cap.getTopLeft(),
                                   theme::knobSide, cap.getBottomRight(), false);
     g.setGradientFill (capGrad);
     g.fillEllipse (cap);
-    g.setColour (hot_ ? theme::hotDeep.withAlpha (0.7f) : theme::knobRim.withAlpha (0.55f));
-    g.drawEllipse (cap.reduced (0.5f), 0.9f);
-    g.setColour (juce::Colour (0x45000000));
-    g.drawEllipse (cap.reduced (2.6f), 0.8f);
 
-    // Crisp pointer line (0 rad = 12 o'clock).
+    // Subtle recessed top face dish for tactile depth.
+    const auto innerFace = cap.reduced (tier_ == Tier::hero ? 4.2f : 3.2f);
+    juce::ColourGradient faceGrad (theme::knobCap.brighter (0.06f), innerFace.getTopLeft(),
+                                   theme::knobSide.brighter (0.04f), innerFace.getBottomRight(), false);
+    g.setGradientFill (faceGrad);
+    g.fillEllipse (innerFace);
+
+    // Rim bezel (amber lacquer collar on hero/hot saturation knobs, steel rim on standard).
+    const auto rimCol = hovered_ ? vibrantAccent.withAlpha (0.85f)
+                      : hot_     ? theme::hotDeep.withAlpha (tier_ == Tier::hero ? 0.92f : 0.72f)
+                                 : theme::knobRim.withAlpha (0.48f);
+    g.setColour (rimCol);
+    g.drawEllipse (cap.reduced (0.5f), tier_ == Tier::hero ? 1.35f : 0.95f);
+
+    // 45-deg top-left specular bevel arc on the cap edge.
+    juce::Path bevelArc;
+    bevelArc.addCentredArc (centre.x, centre.y, radius - 1.1f, radius - 1.1f, 0.0f,
+                            juce::degreesToRadians (-110.0f), juce::degreesToRadians (10.0f), true);
+    g.setColour (juce::Colour (0x26ffffff));
+    g.strokePath (bevelArc, juce::PathStrokeType (1.0f));
+
+    // Crisp pointer bar (0 rad = 12 o'clock).
     const float dx = std::sin (valRad);
     const float dy = -std::cos (valRad);
-    const float rIn  = radius * 0.22f;
-    const float rOut = radius - 3.0f;
+    const float rIn  = radius * 0.24f;
+    const float rOut = radius - 2.6f;
     g.setColour (hot_ ? juce::Colour (0xffffebd6) : theme::knobPointer);
     g.drawLine (centre.x + dx * rIn, centre.y + dy * rIn,
-                centre.x + dx * rOut, centre.y + dy * rOut, 1.9f);
+                centre.x + dx * rOut, centre.y + dy * rOut,
+                tier_ == Tier::hero ? 2.4f : 2.0f);
 
-    // Transient floating readout capsule while adjusting.
-    if (readoutVisible_)
+    // Value readout capsule while dragging, wheeling, nudging, or hovering.
+    if (readoutVisible_ || hovered_)
     {
         const auto text = slider_.getTextFromValue (slider_.getValue());
-        const float pillW = juce::jmin (w - 2.0f, 68.0f);
-        const auto r = juce::Rectangle<float> (centre.x - pillW * 0.5f, centre.y - 9.0f, pillW, 18.0f);
-        g.setColour (juce::Colour (0xee091119));
-        g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (activeAccent.withAlpha (0.75f));
-        g.drawRoundedRectangle (r.reduced (0.5f), 3.6f, 0.9f);
+        const float pillW = juce::jmin (w - 2.0f, 74.0f);
+        const float pillH = 19.0f;
+        const auto r = juce::Rectangle<float> (centre.x - pillW * 0.5f,
+                                               centre.y - pillH * 0.5f, pillW, pillH);
+        g.setColour (juce::Colour (0xf2081018));
+        g.fillRoundedRectangle (r, theme::radius::sm);
+        g.setColour (vibrantAccent.withAlpha (0.85f));
+        g.drawRoundedRectangle (r.reduced (0.5f), theme::radius::sm, 1.0f);
         g.setColour (theme::ink);
-        g.setFont (makeDisplayFont (9.8f, true));
-        g.drawFittedText (text, r.reduced (2.0f, 0.0f).toNearestInt(),
-                          juce::Justification::centred, 1, 0.75f);
+        g.setFont (makeDisplayFont (responsiveFontPt (theme::type::label, scaleHint), true));
+        g.drawFittedText (text, r.reduced (3.0f, 0.0f).toNearestInt(),
+                          juce::Justification::centred, 1, 0.78f);
     }
 
     const auto legend = name_.getText();
     if (legend.isNotEmpty())
     {
-        g.setFont (makeFont (8.6f, true));
-        g.setColour (theme::inkSoft);
-        g.drawFittedText (legend, 1, juce::jmax (0, getHeight() - 13),
-                          juce::jmax (1, getWidth() - 2), 13,
-                          juce::Justification::centred, 1, 0.72f);
+        const float pt = responsiveFontPt (theme::type::caption, scaleHint);
+        g.setFont (makeFont (pt, true));
+        g.setColour ((tier_ == Tier::hero || hovered_) ? theme::ink : theme::inkSoft);
+        const int legH = juce::roundToInt (legendH);
+        g.drawFittedText (legend, 1, juce::jmax (0, getHeight() - legH),
+                          juce::jmax (1, getWidth() - 2), legH,
+                          juce::Justification::centred, 1, 0.78f);
     }
 }
 
@@ -531,7 +728,7 @@ void Knob::resized()
 
     const int w = getWidth();
     const int h = getHeight();
-    name_.setBounds (0, juce::jmax (0, h - 13), w, 13);
+    name_.setBounds (0, juce::jmax (0, h - 15), w, 15);
 }
 
 void Knob::mouseDown (const juce::MouseEvent& e)
@@ -603,7 +800,7 @@ Switch::Switch (juce::AudioParameterChoice& param, const juce::String& label, bo
     label_.setText (label.isEmpty() ? param.getName (32).toUpperCase() : label, juce::dontSendNotification);
     label_.setJustificationType (juce::Justification::centred);
     label_.setColour (juce::Label::textColourId, theme::inkSoft);
-    label_.setFont (makeFont (8.6f, true));
+    label_.setFont (makeFont (theme::type::caption, true));
     label_.setVisible (label_.getText().isNotEmpty());
 
     for (const auto& choice : param.getAllValueStrings())
@@ -633,18 +830,21 @@ void Switch::resized()
 
     if (vertical)
     {
-        const int pillW = juce::jlimit (26, w - 2, 34);
-        pill_ = juce::Rectangle<int> ((w - pillW) / 2, 4, pillW, 20);
+        const int pillW = juce::jlimit (26, juce::jmax (26, w - 2), 36);
+        pill_ = juce::Rectangle<int> ((w - pillW) / 2, 4, pillW, 22);
         return;
     }
 
+    // Horizontal segmented capsule.
     const bool showLbl = label_.getText().isNotEmpty();
+    const int lblH = showLbl ? juce::jlimit (11, 14, h / 3) : 0;
     if (showLbl)
-        label_.setBounds (0, 0, w, 12);
+        label_.setBounds (0, 0, w, lblH);
 
-    const int topY = showLbl ? 14 : 4;
-    const int pillW = juce::jlimit (56, w - 4, 152);
-    const int pillH = juce::jlimit (18, 24, h - topY - (leds_ ? 10 : 2));
+    const int topY = showLbl ? (lblH + 2) : 4;
+    const int pillW = juce::jlimit (56, juce::jmax (56, w - 4), 180);
+    const int availH = juce::jmax (16, h - topY - (leds_ ? 10 : 2));
+    const int pillH = juce::jlimit (16, 24, availH);
     pill_ = juce::Rectangle<int> ((w - pillW) / 2, topY, pillW, pillH);
 }
 
@@ -685,6 +885,18 @@ void Switch::paintOverChildren (juce::Graphics& g)
 void Switch::focusGained (juce::Component::FocusChangeType) { repaint(); }
 void Switch::focusLost (juce::Component::FocusChangeType)   { repaint(); }
 
+void Switch::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void Switch::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
+}
+
 void Switch::paint (juce::Graphics& g)
 {
     const int w = getWidth();
@@ -694,27 +906,30 @@ void Switch::paint (juce::Graphics& g)
 
     if (leds_ && h > w)
     {
-        // Compact vertical oversampling strip (top readout + 4 vertical LED pips).
+        // Compact vertical oversampling strip (top readout + 4 LED pips + OS footer).
         const auto boxRect = getLocalBounds().toFloat().reduced (1.0f, 2.0f);
-        g.setColour (theme::displayBg);
-        g.fillRoundedRectangle (boxRect, 4.0f);
-        g.setColour (theme::panelEdge);
-        g.drawRoundedRectangle (boxRect, 4.0f, 1.0f);
+        drawRecessedWell (g, boxRect, theme::radius::sm,
+                          hovered_ ? theme::mint.withAlpha (0.8f) : theme::panelEdge);
 
+        const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (h) / 124.0f);
         const juce::String name = selectedIdx >= 0 ? box_.getItemText (selectedIdx).toUpperCase() : "4X";
-        g.setColour (theme::displayOn);
-        g.setFont (makeDisplayFont (9.8f, true));
-        g.drawText (name, boxRect.withHeight (20.0f), juce::Justification::centred, false);
+        g.setColour (hovered_ ? theme::mintGlow : theme::displayOn);
+        g.setFont (makeDisplayFont (responsiveFontPt (theme::type::label, scaleHint), true));
+        g.drawFittedText (name, boxRect.withHeight (22.0f).reduced (2.0f, 0.0f).toNearestInt(),
+                          juce::Justification::centred, 1, 0.8f);
 
         g.setColour (theme::panelRule);
-        g.drawHorizontalLine (juce::roundToInt (boxRect.getY() + 21.0f), boxRect.getX() + 5.0f, boxRect.getRight() - 5.0f);
+        g.drawHorizontalLine (juce::roundToInt (boxRect.getY() + 23.0f), boxRect.getX() + 5.0f, boxRect.getRight() - 5.0f);
 
+        const float footerH = 16.0f;
         const int pips = juce::jmax (1, n);
         const float pipD = 6.5f;
-        const float rowH = (boxRect.getHeight() - 28.0f) / static_cast<float> (pips);
+        const float pipsTop = boxRect.getY() + 26.0f;
+        const float pipsH = juce::jmax (16.0f, boxRect.getHeight() - 28.0f - footerH);
+        const float rowH = pipsH / static_cast<float> (pips);
         for (int i = 0; i < pips; ++i)
         {
-            const float cy = boxRect.getY() + 25.0f + (static_cast<float> (i) + 0.5f) * rowH;
+            const float cy = pipsTop + (static_cast<float> (i) + 0.5f) * rowH;
             const auto pip = juce::Rectangle<float> (boxRect.getCentreX() - pipD * 0.5f,
                                                      cy - pipD * 0.5f, pipD, pipD);
             const bool on = i >= (pips - 1 - selectedIdx);
@@ -727,18 +942,26 @@ void Switch::paint (juce::Graphics& g)
                 g.drawEllipse (pip.expanded (1.2f), 0.9f);
             }
         }
+
+        g.setColour (theme::inkMuted);
+        g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+        g.drawFittedText ("OS",
+                          juce::Rectangle<float> (boxRect.getX() + 2.0f, boxRect.getBottom() - footerH,
+                                                  boxRect.getWidth() - 4.0f, footerH - 2.0f).toNearestInt(),
+                          juce::Justification::centred, 1, 0.8f);
         return;
     }
 
     // Horizontal segmented capsule.
     const auto well = pill_.toFloat();
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (well, 4.0f);
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (h) / 44.0f);
+    drawRecessedWell (g, well, theme::radius::sm,
+                      hovered_ ? theme::panelEdgeHi : theme::panelEdge);
 
     if (n > 0)
     {
         const float segW = well.getWidth() / static_cast<float> (n);
-        g.setFont (makeFont (8.2f, true));
+        g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
         for (int i = 0; i < n; ++i)
         {
             const auto seg = juce::Rectangle<float> (well.getX() + static_cast<float> (i) * segW,
@@ -746,10 +969,10 @@ void Switch::paint (juce::Graphics& g)
             const bool active = (i == selectedIdx);
             if (active)
             {
-                g.setColour (juce::Colour (0xff172f40));
+                g.setColour (hovered_ ? juce::Colour (0xff1c3a4f) : juce::Colour (0xff173042));
                 g.fillRoundedRectangle (seg.reduced (1.5f), 2.5f);
                 g.setColour (theme::mint);
-                g.fillRect (seg.getX() + 4.0f, seg.getBottom() - 2.5f, seg.getWidth() - 8.0f, 1.5f);
+                g.fillRect (seg.getX() + 4.0f, seg.getBottom() - 2.5f, seg.getWidth() - 8.0f, 1.8f);
             }
             else if (i > 0)
             {
@@ -760,22 +983,19 @@ void Switch::paint (juce::Graphics& g)
             juce::String txt = box_.getItemText (i).toUpperCase();
             if (txt == "TRANSFORMER")
                 txt = "XFMR";
-            g.setColour (active ? theme::ink : theme::inkSoft.withAlpha (0.72f));
+            g.setColour (active ? theme::ink : theme::inkMuted);
             g.drawFittedText (txt, seg.reduced (2.0f, 0.0f).toNearestInt(),
-                              juce::Justification::centred, 1, 0.78f);
+                              juce::Justification::centred, 1, 0.80f);
         }
     }
-
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (well, 4.0f, 1.0f);
 
     const auto legend = label_.getText();
     if (legend.isNotEmpty())
     {
-        g.setFont (makeFont (8.6f, true));
-        g.setColour (theme::inkSoft);
-        g.drawFittedText (legend, 1, 0, juce::jmax (1, w - 2), 12,
-                          juce::Justification::centred, 1, 0.78f);
+        g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+        g.setColour (hovered_ ? theme::ink : theme::inkSoft);
+        g.drawFittedText (legend, 1, 0, juce::jmax (1, w - 2), juce::jlimit (11, 14, h / 3),
+                          juce::Justification::centred, 1, 0.80f);
     }
 }
 
@@ -816,14 +1036,14 @@ void Switch::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDeta
 // Toggle (2-way)
 // ============================================================================
 
-Toggle::Toggle (juce::AudioParameterChoice& param, const juce::String& label)
-    : param_ (param)
+Toggle::Toggle (juce::AudioParameterChoice& param, const juce::String& label, bool labelAtBottom)
+    : param_ (param), labelAtBottom_ (labelAtBottom)
 {
     addChildComponent (label_);
     label_.setText (label.isEmpty() ? param.getName (32).toUpperCase() : label, juce::dontSendNotification);
     label_.setJustificationType (juce::Justification::centred);
     label_.setColour (juce::Label::textColourId, theme::inkSoft);
-    label_.setFont (makeFont (8.6f, true));
+    label_.setFont (makeFont (theme::type::caption, true));
 
     for (const auto& choice : param.getAllValueStrings())
         box_.addItem (choice, box_.getNumItems() + 1);
@@ -847,32 +1067,51 @@ void Toggle::resized()
     const int h = getHeight();
     box_.setBounds (getLocalBounds());
 
-    if (h >= 54)
+    if (labelAtBottom_)
     {
-        // Tall cell (aligned beside Knobs in VOICE top row).
-        label_.setBounds (0, juce::jmax (0, h - 13), w, 13);
-        const int pillW = juce::jlimit (60, w - 8, 88);
-        const int dialSpaceH = h - 15;
-        pill_ = juce::Rectangle<int> ((w - pillW) / 2, (dialSpaceH - 22) / 2 + 2, pillW, 22);
+        // Tall cell (aligned beside Knobs in VOICE top row at every window scale).
+        const int lblH = 15;
+        label_.setBounds (0, juce::jmax (0, h - lblH), w, lblH);
+        const int pillW = juce::jlimit (64, juce::jmax (64, w - 6), 94);
+        const int pillH = juce::jlimit (20, 26, juce::jmax (20, h - lblH - 12));
+        const int dialSpaceH = h - lblH - 2;
+        pill_ = juce::Rectangle<int> ((w - pillW) / 2, (dialSpaceH - pillH) / 2 + 2, pillW, pillH);
     }
     else
     {
         // Compact row (FILTER ROUTE in VOICE bottom row).
-        label_.setBounds (0, 0, w, 12);
-        const int pillW = juce::jlimit (60, w - 8, 108);
-        pill_ = juce::Rectangle<int> ((w - pillW) / 2, 14, pillW, juce::jlimit (18, 22, h - 16));
+        const int lblH = juce::jlimit (11, 14, h / 3);
+        label_.setBounds (0, 0, w, lblH);
+        const int topY = lblH + 2;
+        const int pillW = juce::jlimit (64, juce::jmax (64, w - 6), 128);
+        const int pillH = juce::jlimit (16, 24, juce::jmax (16, h - topY - 2));
+        pill_ = juce::Rectangle<int> ((w - pillW) / 2, topY, pillW, pillH);
     }
+}
+
+void Toggle::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void Toggle::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
 }
 
 void Toggle::paint (juce::Graphics& g)
 {
     const auto well = pill_.toFloat();
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (well, 4.0f);
+    const float scaleHint = juce::jlimit (0.86f, 1.25f,
+                                          static_cast<float> (getHeight()) / (labelAtBottom_ ? 66.0f : 44.0f));
+    drawRecessedWell (g, well, theme::radius::sm,
+                      hovered_ ? theme::panelEdgeHi : theme::panelEdge);
 
     const int selectedIdx = box_.getSelectedItemIndex();
     const float halfW = well.getWidth() * 0.5f;
-    g.setFont (makeFont (8.2f, true));
+    g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
 
     for (int i = 0; i < 2; ++i)
     {
@@ -881,31 +1120,28 @@ void Toggle::paint (juce::Graphics& g)
         const bool active = (i == selectedIdx);
         if (active)
         {
-            g.setColour (juce::Colour (0xff172f40));
+            g.setColour (hovered_ ? juce::Colour (0xff1c3a4f) : juce::Colour (0xff173042));
             g.fillRoundedRectangle (seg.reduced (1.5f), 2.5f);
             g.setColour (theme::mint);
-            g.fillRect (seg.getX() + 5.0f, seg.getBottom() - 2.5f, seg.getWidth() - 10.0f, 1.5f);
+            g.fillRect (seg.getX() + 5.0f, seg.getBottom() - 2.5f, seg.getWidth() - 10.0f, 1.8f);
         }
 
         const juce::String txt = (i < box_.getNumItems()) ? box_.getItemText (i).toUpperCase()
                                                           : (i == 0 ? "PRE" : "POST");
-        g.setColour (active ? theme::ink : theme::inkSoft.withAlpha (0.72f));
+        g.setColour (active ? theme::ink : theme::inkMuted);
         g.drawFittedText (txt, seg.reduced (2.0f, 0.0f).toNearestInt(),
                           juce::Justification::centred, 1, 0.78f);
     }
 
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (well, 4.0f, 1.0f);
-
     const auto legend = label_.getText();
     if (legend.isNotEmpty())
     {
-        g.setFont (makeFont (8.6f, true));
-        g.setColour (theme::inkSoft);
-        const int labelY = (getHeight() >= 54) ? juce::jmax (0, getHeight() - 13) : 0;
-        const int labelH = (getHeight() >= 54) ? 13 : 12;
+        g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+        g.setColour (hovered_ ? theme::ink : theme::inkSoft);
+        const int labelH = labelAtBottom_ ? 15 : juce::jlimit (11, 14, getHeight() / 3);
+        const int labelY = labelAtBottom_ ? juce::jmax (0, getHeight() - labelH) : 0;
         g.drawFittedText (legend, 1, labelY, juce::jmax (1, getWidth() - 2), labelH,
-                          juce::Justification::centred, 1, 0.78f);
+                          juce::Justification::centred, 1, 0.80f);
     }
 }
 
@@ -944,35 +1180,35 @@ void Toggle::focusLost (juce::Component::FocusChangeType)   { repaint(); }
 namespace
 {
 void paintWheelSlot (juce::Graphics& g, juce::Rectangle<float> track, float fillFraction,
-                     bool showCentreTick)
+                     bool showCentreTick, bool hovered)
 {
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (track, 4.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (track, 4.0f, 1.0f);
+    drawRecessedWell (g, track, theme::radius::sm,
+                      hovered ? theme::panelEdgeHi : theme::panelEdge);
 
     const auto slot = track.reduced (4.0f, 5.0f);
-    g.setColour (juce::Colour (0xff070c11));
+    g.setColour (juce::Colour (0xff05090e));
     g.fillRoundedRectangle (slot, 2.5f);
 
     if (showCentreTick)
     {
         const float tickY = slot.getCentreY();
-        g.setColour (theme::inkSoft.withAlpha (0.5f));
+        g.setColour (theme::inkMuted.withAlpha (0.65f));
         g.drawLine (track.getX() + 2.0f, tickY, track.getRight() - 2.0f, tickY, 0.9f);
     }
 
-    const float thumbH = 12.0f;
+    const float thumbH = 14.0f;
     const float travel = juce::jmax (1.0f, slot.getHeight() - thumbH);
     const float thumbY = slot.getBottom() - thumbH - fillFraction * travel;
     const auto thumb = juce::Rectangle<float> (slot.getX() - 1.5f, thumbY, slot.getWidth() + 3.0f, thumbH);
 
-    g.setColour (juce::Colour (0xff23313f));
+    juce::ColourGradient thumbGrad (juce::Colour (hovered ? 0xff334759 : 0xff293948), thumb.getTopLeft(),
+                                    juce::Colour (0xff141d26), thumb.getBottomRight(), false);
+    g.setGradientFill (thumbGrad);
     g.fillRoundedRectangle (thumb, 2.5f);
-    g.setColour (theme::knobRim.withAlpha (0.55f));
-    g.drawRoundedRectangle (thumb, 2.5f, 0.8f);
+    g.setColour (hovered ? theme::mint.withAlpha (0.85f) : theme::knobRim.withAlpha (0.55f));
+    g.drawRoundedRectangle (thumb, 2.5f, 0.9f);
     g.setColour (theme::mint);
-    g.fillRect (thumb.getX() + 3.0f, thumb.getCentreY() - 0.8f, thumb.getWidth() - 6.0f, 1.6f);
+    g.fillRect (thumb.getX() + 3.0f, thumb.getCentreY() - 0.9f, thumb.getWidth() - 6.0f, 1.8f);
 }
 } // namespace
 
@@ -983,7 +1219,7 @@ PitchWheel::PitchWheel (std::function<void (float)> onChange)
     label_.setText ("PITCH", juce::dontSendNotification);
     label_.setJustificationType (juce::Justification::centred);
     label_.setColour (juce::Label::textColourId, theme::inkSoft);
-    label_.setFont (makeFont (8.2f, true));
+    label_.setFont (makeFont (theme::type::caption, true));
     setSize (42, 110);
 }
 
@@ -991,14 +1227,28 @@ PitchWheel::~PitchWheel() = default;
 
 void PitchWheel::resized()
 {
-    label_.setBounds (getLocalBounds().removeFromBottom (13));
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (getHeight()) / 104.0f);
+    label_.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+    label_.setBounds (getLocalBounds().removeFromBottom (15));
+}
+
+void PitchWheel::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void PitchWheel::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
 }
 
 void PitchWheel::paint (juce::Graphics& g)
 {
-    const auto track = getLocalBounds().toFloat().withTrimmedBottom (15.0f).reduced (6.0f, 3.0f);
+    const auto track = getLocalBounds().toFloat().withTrimmedBottom (17.0f).reduced (5.0f, 3.0f);
     const float fillFraction = (value_ + 1.0f) * 0.5f;
-    paintWheelSlot (g, track, fillFraction, true);
+    paintWheelSlot (g, track, fillFraction, true, hovered_ || dragging_);
 }
 
 void PitchWheel::mouseDown (const juce::MouseEvent& e)
@@ -1046,7 +1296,7 @@ ModWheel::ModWheel (std::function<void (float)> onChange)
     label_.setText ("MOD", juce::dontSendNotification);
     label_.setJustificationType (juce::Justification::centred);
     label_.setColour (juce::Label::textColourId, theme::inkSoft);
-    label_.setFont (makeFont (8.2f, true));
+    label_.setFont (makeFont (theme::type::caption, true));
     setSize (42, 110);
 }
 
@@ -1054,13 +1304,27 @@ ModWheel::~ModWheel() = default;
 
 void ModWheel::resized()
 {
-    label_.setBounds (getLocalBounds().removeFromBottom (13));
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (getHeight()) / 104.0f);
+    label_.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+    label_.setBounds (getLocalBounds().removeFromBottom (15));
+}
+
+void ModWheel::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void ModWheel::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
 }
 
 void ModWheel::paint (juce::Graphics& g)
 {
-    const auto track = getLocalBounds().toFloat().withTrimmedBottom (15.0f).reduced (6.0f, 3.0f);
-    paintWheelSlot (g, track, value_, false);
+    const auto track = getLocalBounds().toFloat().withTrimmedBottom (17.0f).reduced (5.0f, 3.0f);
+    paintWheelSlot (g, track, value_, false, hovered_ || dragging_);
 }
 
 void ModWheel::mouseDown (const juce::MouseEvent& e)
@@ -1108,7 +1372,7 @@ Stepper::Stepper (juce::RangedAudioParameter& param, const juce::String& label)
     label_.setText (label.isEmpty() ? param.getName (32).toUpperCase() : label, juce::dontSendNotification);
     label_.setJustificationType (juce::Justification::centred);
     label_.setColour (juce::Label::textColourId, theme::inkSoft);
-    label_.setFont (makeFont (8.6f, true));
+    label_.setFont (makeFont (theme::type::caption, true));
 
     slider_.setRange (param.getNormalisableRange().start, param.getNormalisableRange().end, 1.0);
     slider_.setValue (param.convertFrom0to1 (param.getValue()), juce::dontSendNotification);
@@ -1130,6 +1394,7 @@ Stepper::Stepper (juce::RangedAudioParameter& param, const juce::String& label)
 
 Stepper::~Stepper()
 {
+    cancelPendingUpdate();
     param_.removeListener (this);
 }
 
@@ -1148,42 +1413,53 @@ void Stepper::resized()
     const int w = getWidth();
     const int h = getHeight();
     slider_.setBounds (getLocalBounds());
-    label_.setBounds (0, juce::jmax (0, h - 13), w, 13);
+    label_.setBounds (0, juce::jmax (0, h - 15), w, 15);
 
-    const int boxW = juce::jlimit (54, w - 8, 72);
-    const int boxH = 24;
-    const int dialSpaceH = h - 15;
+    const int boxW = juce::jlimit (58, juce::jmax (58, w - 6), 78);
+    const int boxH = 26;
+    const int dialSpaceH = h - 17;
     readoutRect_ = juce::Rectangle<int> ((w - boxW) / 2, (dialSpaceH - boxH) / 2 + 2, boxW, boxH);
+}
+
+void Stepper::mouseEnter (const juce::MouseEvent&)
+{
+    hovered_ = true;
+    repaint();
+}
+
+void Stepper::mouseExit (const juce::MouseEvent&)
+{
+    hovered_ = false;
+    repaint();
 }
 
 void Stepper::paint (juce::Graphics& g)
 {
     const auto r = readoutRect_.toFloat();
     const int value = juce::roundToInt (slider_.getValue());
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (getHeight()) / 66.0f);
 
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (r, 4.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (r, 4.0f, 1.0f);
+    drawRecessedWell (g, r, theme::radius::sm,
+                      hovered_ ? theme::panelEdgeHi : theme::panelEdge);
 
-    g.setColour (theme::inkSoft.withAlpha (0.65f));
-    g.setFont (makeFont (10.5f, true));
-    g.drawText ("-", r.withWidth (16.0f), juce::Justification::centred, false);
-    g.drawText ("+", r.withLeft (r.getRight() - 16.0f), juce::Justification::centred, false);
+    g.setColour (hovered_ ? theme::ink : theme::inkSoft);
+    g.setFont (makeFont (responsiveFontPt (theme::type::label, scaleHint), true));
+    g.drawText ("-", r.withWidth (18.0f), juce::Justification::centred, false);
+    g.drawText ("+", r.withLeft (r.getRight() - 18.0f), juce::Justification::centred, false);
 
-    g.setColour (theme::displayOn);
-    g.setFont (makeDisplayFont (12.5f, true));
+    g.setColour (hovered_ ? theme::mintGlow : theme::displayOn);
+    g.setFont (makeDisplayFont (responsiveFontPt (theme::type::body, scaleHint), true));
     g.drawText (juce::String (value).paddedLeft ('0', 2),
-                r.reduced (14.0f, 0.0f), juce::Justification::centred, false);
+                r.reduced (16.0f, 0.0f), juce::Justification::centred, false);
 
     const auto legend = label_.getText();
     if (legend.isNotEmpty())
     {
-        g.setFont (makeFont (8.6f, true));
-        g.setColour (theme::inkSoft);
-        g.drawFittedText (legend, 1, juce::jmax (0, getHeight() - 13),
-                          juce::jmax (1, getWidth() - 2), 13,
-                          juce::Justification::centred, 1, 0.78f);
+        g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+        g.setColour (hovered_ ? theme::ink : theme::inkSoft);
+        g.drawFittedText (legend, 1, juce::jmax (0, getHeight() - 15),
+                          juce::jmax (1, getWidth() - 2), 15,
+                          juce::Justification::centred, 1, 0.80f);
     }
 }
 
@@ -1270,7 +1546,7 @@ void Stepper::focusLost (juce::Component::FocusChangeType)   { repaint(); }
 
 PeakMeter::PeakMeter()
 {
-    setTooltip ("Output peak: the top segment latches red when the safety ceiling engages; click to reset");
+    setTooltip ("Output peak with peak hold: the top segment latches red when the safety ceiling engages; click to reset");
 }
 
 PeakMeter::~PeakMeter() = default;
@@ -1278,6 +1554,7 @@ PeakMeter::~PeakMeter() = default;
 void PeakMeter::setLevel (float level)
 {
     level_ = juce::jlimit (0.0f, 1.0f, level);
+    peakHold_ = juce::jmax (level_, juce::jmax (0.0f, peakHold_ - peakHoldFall));
     if (level_ >= clipThreshold)
         clipped_ = true;
     repaint();
@@ -1285,9 +1562,10 @@ void PeakMeter::setLevel (float level)
 
 void PeakMeter::mouseDown (const juce::MouseEvent&)
 {
-    if (clipped_)
+    if (clipped_ || peakHold_ > level_)
     {
         clipped_ = false;
+        peakHold_ = level_;
         repaint();
     }
 }
@@ -1295,26 +1573,33 @@ void PeakMeter::mouseDown (const juce::MouseEvent&)
 void PeakMeter::paint (juce::Graphics& g)
 {
     const auto well = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (well, 4.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (well, 4.0f, 1.0f);
+    drawRecessedWell (g, well, theme::radius::sm,
+                      clipped_ ? theme::ledRed.withAlpha (0.85f) : theme::panelEdge);
 
     const auto inner = well.reduced (4.0f, 4.0f);
-    const float gap = 2.5f;
+    const float gap = 2.0f;
     const float ledW = (inner.getWidth() - gap * static_cast<float> (numSegments - 1)) / static_cast<float> (numSegments);
     const int lit = juce::roundToInt (level_ * static_cast<float> (numSegments));
+    const int holdIdx = (peakHold_ > 0.02f)
+        ? juce::jlimit (0, numSegments - 1, juce::roundToInt (peakHold_ * static_cast<float> (numSegments)) - 1)
+        : -1;
 
     for (int i = 0; i < numSegments; ++i)
     {
         const auto r = juce::Rectangle<float> (inner.getX() + static_cast<float> (i) * (ledW + gap),
                                                inner.getY(), ledW, inner.getHeight());
-        const bool on = i < lit || (i == numSegments - 1 && clipped_);
-        const auto colour = (i >= numSegments - 1) ? theme::ledRed
-                          : (i >= numSegments - 3) ? theme::ledHot
-                                                   : theme::ledMint;
+        const bool isClipSeg = (i == numSegments - 1);
+        const bool on = i < lit || (isClipSeg && clipped_);
+        const auto colour = isClipSeg                ? theme::ledRed
+                          : (i >= numSegments - 4)   ? theme::ledHot
+                                                     : theme::ledMint;
         g.setColour (on ? colour : theme::ledOff);
         g.fillRoundedRectangle (r, 1.5f);
+        if (! on && i == holdIdx)
+        {
+            g.setColour (colour.withAlpha (0.85f));
+            g.fillRoundedRectangle (r.withSizeKeepingCentre (juce::jmin (3.0f, r.getWidth()), r.getHeight()), 1.0f);
+        }
     }
 }
 
@@ -1358,13 +1643,10 @@ int GainReductionMeter::holdSegmentFor (int lit) const noexcept
 void GainReductionMeter::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (bounds, 3.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (bounds, 3.0f, 0.8f);
+    drawRecessedWell (g, bounds, theme::radius::sm, theme::panelEdge);
 
-    const auto inner = bounds.reduced (3.0f, 2.5f);
-    constexpr float labelWidth = 15.0f;
+    const auto inner = bounds.reduced (4.0f, 2.5f);
+    constexpr float labelWidth = 18.0f;
     constexpr float gap = 2.0f;
     const auto ledArea = inner.withTrimmedLeft (labelWidth + 2.0f);
     const float ledWidth = (ledArea.getWidth() - gap * static_cast<float> (numSegments - 1)) / static_cast<float> (numSegments);
@@ -1372,9 +1654,11 @@ void GainReductionMeter::paint (juce::Graphics& g)
                                   juce::roundToInt ((reductionDb_ / 24.0f) * static_cast<float> (numSegments)));
     const int hold = holdSegmentFor (lit);
 
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (getHeight()) / 17.0f);
     g.setColour (theme::inkSoft);
-    g.setFont (makeDisplayFont (8.2f, true));
-    g.drawText ("GR", inner.withWidth (labelWidth), juce::Justification::centredLeft);
+    g.setFont (makeDisplayFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+    g.drawFittedText ("GR", inner.withWidth (labelWidth).toNearestInt(),
+                      juce::Justification::centredLeft, 1, 0.8f);
 
     for (int i = 0; i < numSegments; ++i)
     {
@@ -1481,7 +1765,7 @@ void Keyboard::paint (juce::Graphics& g)
 {
     g.fillAll (theme::body2);
 
-    // Traditional crimson lacquer felt rail along the keybed top.
+    // Traditional crimson lacquer felt rail along the keybed top + soft depth shadow.
     g.setColour (theme::keyFelt);
     g.fillRect (0, 0, getWidth(), 3);
 
@@ -1491,10 +1775,13 @@ void Keyboard::paint (juce::Graphics& g)
             const auto r = boundsFor (k).toFloat();
             const bool lit = lit_[k.note];
             const juce::Colour top = lit ? theme::mint : theme::knobCream;
-            const juce::Colour bot = lit ? theme::mintDeep : juce::Colour (0xffccc4b0);
+            const juce::Colour bot = lit ? theme::mintDeep : juce::Colour (0xffcac1ac);
             g.setGradientFill (juce::ColourGradient (top, r.getTopLeft(), bot, r.getBottomLeft(), false));
             g.fillRoundedRectangle (r, 1.5f);
-            g.setColour (juce::Colour (0xff6e757a));
+            // Soft shadow cast by the felt rail at the top of each white key.
+            g.setColour (juce::Colour (0x24000000));
+            g.fillRect (r.getX(), r.getY(), r.getWidth(), 3.0f);
+            g.setColour (juce::Colour (0xff676e74));
             g.drawRoundedRectangle (r.reduced (0.25f), 1.5f, 0.75f);
         }
 
@@ -1503,11 +1790,17 @@ void Keyboard::paint (juce::Graphics& g)
         {
             const auto r = boundsFor (k).toFloat();
             const bool lit = lit_[k.note];
-            const juce::Colour top = lit ? theme::mint : juce::Colour (0xff27303a);
-            const juce::Colour bot = lit ? theme::mintDeep : juce::Colour (0xff0d1218);
+            // 45-deg cast shadow onto adjacent white keys.
+            g.setColour (juce::Colour (0x45000000));
+            g.fillRoundedRectangle (r.translated (1.5f, 2.0f), 1.5f);
+
+            const juce::Colour top = lit ? theme::mint : juce::Colour (0xff2c3641);
+            const juce::Colour bot = lit ? theme::mintDeep : juce::Colour (0xff0c1117);
             g.setGradientFill (juce::ColourGradient (top, r.getTopLeft(), bot, r.getBottomLeft(), false));
             g.fillRoundedRectangle (r, 1.5f);
-            g.setColour (lit ? theme::mintGlow : juce::Colour (0xff3c4956));
+            g.setColour (lit ? theme::mintGlow : juce::Colour (0x38ffffff));
+            g.drawVerticalLine (juce::roundToInt (r.getX() + 1.0f), r.getY() + 2.0f, r.getBottom() - 4.0f);
+            g.setColour (lit ? theme::mintGlow : juce::Colour (0xff3f4d5b));
             g.drawRoundedRectangle (r.reduced (0.4f), 1.5f, 0.7f);
         }
 }
@@ -1572,7 +1865,7 @@ BankBrowser::BankBrowser()
     headerLabel_.setText ("SF2 PRESETS", juce::dontSendNotification);
     headerLabel_.setJustificationType (juce::Justification::centredLeft);
     headerLabel_.setColour (juce::Label::textColourId, theme::ink);
-    headerLabel_.setFont (makeFont (9.5f, true));
+    headerLabel_.setFont (makeFont (theme::type::label, true));
 
     addAndMakeVisible (bankCombo_);
     bankCombo_.setColour (juce::ComboBox::backgroundColourId, theme::displayBg);
@@ -1598,12 +1891,12 @@ BankBrowser::BankBrowser()
     list_.setColour (juce::ListBox::backgroundColourId, theme::displayBg);
     list_.setColour (juce::ListBox::outlineColourId, theme::panelEdge);
     list_.getViewport()->setScrollBarsShown (true, false);
-    list_.setRowHeight (21);
+    list_.setRowHeight (24);
 
     addAndMakeVisible (emptyHint_);
     emptyHint_.setJustificationType (juce::Justification::centred);
     emptyHint_.setColour (juce::Label::textColourId, theme::inkSoft);
-    emptyHint_.setFont (makeFont (9.8f, false));
+    emptyHint_.setFont (makeFont (theme::type::label, false));
     emptyHint_.setText ("Load a SoundFont (.sf2)\nto browse banks & programs",
                         juce::dontSendNotification);
 }
@@ -1642,7 +1935,8 @@ void BankBrowser::filterFor (int bank)
             filtered_.push_back (i);
     list_.updateContent();
     list_.deselectAllRows();
-    list_.scrollToEnsureRowIsOnscreen (0);
+    if (auto* vp = list_.getViewport())
+        vp->setViewPosition (0, 0);
     repaint();
 }
 
@@ -1679,7 +1973,20 @@ void BankBrowser::setCurrent (int bank, int program)
                 juce::SparseSet<int> selection;
                 selection.addRange ({ static_cast<int> (row), static_cast<int> (row) + 1 });
                 list_.setSelectedRows (selection, juce::dontSendNotification);
-                list_.scrollToEnsureRowIsOnscreen (static_cast<int> (row));
+                if (list_.getHeight() > 0)
+                {
+                    const int rowIdx = static_cast<int> (row);
+                    if ((rowIdx + 1) * list_.getRowHeight() <= list_.getHeight())
+                    {
+                        list_.getVerticalScrollBar().setCurrentRangeStart (0.0, juce::dontSendNotification);
+                        if (auto* vp = list_.getViewport())
+                            vp->setViewPosition (0, 0);
+                    }
+                    else
+                    {
+                        list_.scrollToEnsureRowIsOnscreen (rowIdx);
+                    }
+                }
             }
             return;
         }
@@ -1717,10 +2024,10 @@ void BankBrowser::paintListBoxItem (int rowNumber, juce::Graphics& g, int width,
 
     const auto num = juce::String (p.bank).paddedLeft ('0', 2) + ":"
                      + juce::String (p.program).paddedLeft ('0', 3);
-    g.setFont (makeDisplayFont (9.4f, true));
-    g.drawText (num, 8, 0, 46, height, juce::Justification::centredLeft, false);
-    g.setFont (makeFont (9.6f, rowIsSelected));
-    g.drawText (p.name, 56, 0, width - 62, height, juce::Justification::centredLeft, true);
+    g.setFont (makeDisplayFont (theme::type::caption, true));
+    g.drawText (num, 8, 0, 50, height, juce::Justification::centredLeft, false);
+    g.setFont (makeFont (theme::type::label, rowIsSelected));
+    g.drawText (p.name, 60, 0, width - 66, height, juce::Justification::centredLeft, true);
 }
 
 void BankBrowser::selectedRowsChanged (int lastRowChanged)
@@ -1735,26 +2042,48 @@ void BankBrowser::selectedRowsChanged (int lastRowChanged)
 void BankBrowser::paint (juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat();
-    g.setColour (theme::panel);
-    g.fillRoundedRectangle (bounds, 6.0f);
-    g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
+    drawLitPlate (g, bounds, theme::radius::md, theme::panelPrimary, theme::panelEdgeHi, true);
 
     g.setColour (theme::mint);
-    g.fillRoundedRectangle (10.0f, 8.5f, 4.5f, 4.5f, 1.0f);
+    g.fillRoundedRectangle (10.0f, 7.0f, 3.0f, 11.0f, 1.5f);
     g.setColour (theme::panelRule);
-    g.drawLine (10.0f, 21.5f, bounds.getWidth() - 10.0f, 21.5f, 1.0f);
+    g.drawLine (10.0f, 24.5f, bounds.getWidth() - 10.0f, 24.5f, 1.0f);
+
+    // Subtle recessed well behind the preset list / empty hint.
+    const auto listBounds = list_.getBounds().toFloat();
+    if (! listBounds.isEmpty())
+        drawRecessedWell (g, listBounds, theme::radius::sm, theme::panelRule);
 }
 
 void BankBrowser::resized()
 {
-    auto b = getLocalBounds().reduced (8, 4);
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, static_cast<float> (getWidth()) / 216.0f);
+    headerLabel_.setFont (makeFont (responsiveFontPt (theme::type::label, scaleHint), true));
+    emptyHint_.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), false));
+
+    auto b = getLocalBounds().reduced (theme::space::s8, theme::space::s4);
     headerLabel_.setBounds (b.removeFromTop (18).withTrimmedLeft (12));
-    b.removeFromTop (5);
-    bankCombo_.setBounds (b.removeFromTop (22));
-    b.removeFromTop (5);
+    b.removeFromTop (theme::space::s8);
+    bankCombo_.setBounds (b.removeFromTop (24));
+    b.removeFromTop (theme::space::s8);
     list_.setBounds (b);
-    emptyHint_.setBounds (b);
+    emptyHint_.setBounds (b.reduced (theme::space::s8));
+    if (list_.getHeight() > 0)
+    {
+        list_.updateContent();
+        const int sel = list_.getSelectedRow();
+        if (sel < 0 || (sel + 1) * list_.getRowHeight() <= list_.getHeight())
+        {
+            list_.getVerticalScrollBar().setCurrentRangeStart (0.0, juce::dontSendNotification);
+            if (auto* vp = list_.getViewport())
+                vp->setViewPosition (0, 0);
+            list_.updateContent();
+        }
+        else
+        {
+            list_.scrollToEnsureRowIsOnscreen (sel);
+        }
+    }
 }
 
 // ============================================================================
@@ -1780,6 +2109,7 @@ EnvelopeGraph::EnvelopeGraph (juce::RangedAudioParameter& attack,
 
 EnvelopeGraph::~EnvelopeGraph()
 {
+    cancelPendingUpdate();
     for (auto* p : params_)
         p->removeListener (this);
 }
@@ -1809,25 +2139,42 @@ juce::Point<float> EnvelopeGraph::pointFor (int stage, juce::Rectangle<float> ar
 void EnvelopeGraph::paint (juce::Graphics& g)
 {
     const auto area = getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (theme::displayBg);
-    g.fillRoundedRectangle (area, 4.0f);
+    drawRecessedWell (g, area, theme::radius::sm, theme::panelEdge);
 
     // Subtle sumi-e night backdrop behind the interactive ADSR trace.
-    drawSumieLandscape (g, area.reduced (1.0f), 0.28f);
+    drawSumieLandscape (g, area.reduced (1.0f), 0.26f);
 
+    // Re-stroke frame crisp over backdrop.
     g.setColour (theme::panelEdge);
-    g.drawRoundedRectangle (area, 4.0f, 1.0f);
+    g.drawRoundedRectangle (area, theme::radius::sm, 1.0f);
 
     const auto plot = area.reduced (6.0f, 3.0f);
+    const auto p0 = pointFor (0, plot);
+    const auto pA = pointFor (1, plot);
+    const auto pD = pointFor (2, plot);
+    const auto pR = pointFor (3, plot);
+
+    // Subtle shaded wash beneath the ADSR trace.
+    juce::Path fill;
+    fill.startNewSubPath (p0);
+    fill.lineTo (pA);
+    fill.lineTo (pD);
+    fill.lineTo (pR);
+    fill.closeSubPath();
+    juce::ColourGradient wash (theme::mint.withAlpha (0.20f), plot.getTopLeft(),
+                               theme::mint.withAlpha (0.02f), plot.getBottomLeft(), false);
+    g.setGradientFill (wash);
+    g.fillPath (fill);
+
     juce::Path curve;
-    curve.startNewSubPath (pointFor (0, plot));
-    curve.lineTo (pointFor (1, plot));
-    curve.lineTo (pointFor (2, plot));
-    curve.lineTo (pointFor (3, plot));
-    g.setColour (theme::mintGlow.withAlpha (0.18f));
+    curve.startNewSubPath (p0);
+    curve.lineTo (pA);
+    curve.lineTo (pD);
+    curve.lineTo (pR);
+    g.setColour (theme::mintGlow.withAlpha (0.20f));
     g.strokePath (curve, juce::PathStrokeType (4.5f, juce::PathStrokeType::curved));
     g.setColour (theme::displayOn);
-    g.strokePath (curve, juce::PathStrokeType (1.7f, juce::PathStrokeType::curved));
+    g.strokePath (curve, juce::PathStrokeType (1.85f, juce::PathStrokeType::curved));
 
     // Three handles sit on the anchors whose position encodes their value:
     // the peak (A), the decay end (D) and the release end (R). The sustain
@@ -1835,30 +2182,33 @@ void EnvelopeGraph::paint (juce::Graphics& g)
     const auto drawHandle = [&] (juce::Point<float> p, int stage)
     {
         const bool active = (stage == activeStage_);
-        g.setColour (juce::Colour (0xa0000000));
-        g.fillEllipse (p.x - 4.0f, p.y - 3.5f, 8.0f, 8.0f);
+        g.setColour (juce::Colour (0xa8000000));
+        g.fillEllipse (p.x - 4.4f, p.y - 3.8f, 8.8f, 8.8f);
         g.setColour (active ? theme::hot : theme::knobCream);
-        g.fillEllipse (p.x - 3.2f, p.y - 3.2f, 6.4f, 6.4f);
+        g.fillEllipse (p.x - 3.4f, p.y - 3.4f, 6.8f, 6.8f);
+        g.setColour (active ? theme::ink : theme::displayBg);
+        g.fillEllipse (p.x - 1.3f, p.y - 1.3f, 2.6f, 2.6f);
     };
-    drawHandle (pointFor (1, plot), 1);
-    drawHandle (pointFor (2, plot), 2);
-    drawHandle (pointFor (3, plot), 3);
+    drawHandle (pA, 1);
+    drawHandle (pD, 2);
+    drawHandle (pR, 3);
 
-    const auto pA = pointFor (1, plot);
-    const auto pD = pointFor (2, plot);
-    const auto pR = pointFor (3, plot);
-
-    g.setColour (theme::inkSoft.withAlpha (0.8f));
-    g.setFont (makeFont (7.6f, true));
-    const auto label = [&] (const char* text, float x, float y)
+    // Non-overlapping stage labels pinned safely inside the frame along the bottom rail.
+    const float scaleHint = juce::jlimit (0.86f, 1.25f, area.getWidth() / 240.0f);
+    g.setColour (theme::inkSoft);
+    g.setFont (makeFont (responsiveFontPt (theme::type::caption, scaleHint), true));
+    const float lblH = 12.0f;
+    const float baseLblY = area.getBottom() - lblH - 1.5f;
+    const auto drawStageLabel = [&] (const char* text, float cx)
     {
-        g.drawText (text, juce::Rectangle<float> (x - 8.0f, y, 16.0f, 10.0f),
+        const float clampedX = juce::jlimit (area.getX() + 10.0f, area.getRight() - 10.0f, cx);
+        g.drawText (text, juce::Rectangle<float> (clampedX - 8.0f, baseLblY, 16.0f, lblH),
                     juce::Justification::centred, false);
     };
-    label ("A", pA.x, area.getBottom() - 11.5f);
-    label ("D", pD.x, pD.y - 11.0f);
-    label ("S", (pD.x + pR.x) * 0.5f, pD.y - 11.0f);
-    label ("R", pR.x, area.getBottom() - 11.5f);
+    drawStageLabel ("A", (p0.x + pA.x) * 0.5f);
+    drawStageLabel ("D", (pA.x + pD.x) * 0.5f);
+    drawStageLabel ("S", (pD.x + pR.x) * 0.5f);
+    drawStageLabel ("R", juce::jmin (area.getRight() - 12.0f, pR.x + 8.0f));
 }
 
 void EnvelopeGraph::mouseDown (const juce::MouseEvent& e)
@@ -1934,11 +2284,11 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     : juce::AudioProcessorEditor (processorRef),
       processor_ (processorRef),
       presetLibrary_ (PresetStorage::userLibraryDirectory(), PresetStorage::factoryLibraryDirectory()),
-      voiceBox_ ("VOICE", "SATURATION, FILTER & POLY"),
-      busBox_ ("BUS", "TAPE, FOLD & OUT"),
-      compBox_ ("COMP"),
-      envBox_ ("ENVELOPE", "ADSR"),
-      fxBox_ ("FX", "CHORUS / REVERB / PING-PONG DELAY"),
+      voiceBox_ ("VOICE", "SATURATION, FILTER & POLY", SectionBox::Tier::primary),
+      busBox_ ("BUS", "TAPE, FOLD & OUT", SectionBox::Tier::secondary),
+      compBox_ ("COMP", {}, SectionBox::Tier::secondary),
+      envBox_ ("ENVELOPE", "ADSR", SectionBox::Tier::secondary),
+      fxBox_ ("FX", juce::String::fromUTF8 ("CHORUS  \xc2\xb7  REVERB  \xc2\xb7  PING-PONG DELAY"), SectionBox::Tier::utility),
       lnf_ (std::make_unique<DeckLookAndFeel>())
 {
     setLookAndFeel (lnf_.get());
@@ -1949,27 +2299,26 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     brandTitle_.setText ("Aoi YUME", juce::dontSendNotification);
     brandTitle_.setJustificationType (juce::Justification::centredLeft);
     brandTitle_.setColour (juce::Label::textColourId, theme::ink);
-    brandTitle_.setFont (makeFont (22.0f, true));
+    brandTitle_.setFont (makeFont (theme::type::title, true));
 
     addAndMakeVisible (brandSub2_);
-    brandSub2_.setText ("BLUE DREAM  /  SF2 ROMPLER", juce::dontSendNotification);
+    brandSub2_.setText (juce::String::fromUTF8 ("BLUE DREAM  \xc2\xb7  SF2 ROMPLER"), juce::dontSendNotification);
     brandSub2_.setJustificationType (juce::Justification::centredLeft);
     brandSub2_.setColour (juce::Label::textColourId, theme::mint);
-    brandSub2_.setFont (makeDisplayFont (9.5f, true));
+    brandSub2_.setFont (makeDisplayFont (theme::type::caption, true));
 
     addAndMakeVisible (presetName_);
     presetName_.setJustificationType (juce::Justification::centredLeft);
     presetName_.setColour (juce::Label::textColourId, theme::ink);
     presetName_.setColour (juce::Label::backgroundColourId, theme::displayBg);
-    presetName_.setFont (makeDisplayFont (10.5f, true));
-    presetName_.setOpaque (true);
+    presetName_.setFont (makeDisplayFont (theme::type::body, true));
     presetName_.setText ("  UNTITLED", juce::dontSendNotification);
     presetName_.setDescription ("Current preset; a star marks unsaved changes");
 
     addAndMakeVisible (presetDirtyIndicator_);
     presetDirtyIndicator_.setJustificationType (juce::Justification::centred);
     presetDirtyIndicator_.setColour (juce::Label::textColourId, theme::hot);
-    presetDirtyIndicator_.setFont (makeDisplayFont (12.0f, true));
+    presetDirtyIndicator_.setFont (makeDisplayFont (theme::type::subhead, true));
     presetDirtyIndicator_.setText ("", juce::dontSendNotification);
 
     addAndMakeVisible (presetButton_);
@@ -1983,38 +2332,39 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     addAndMakeVisible (fxBox_);
 
     auto& apvts = processor_.getValueTreeState();
-    controls_[0]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceDrive)), true);
+    // Hero tier + warm amber accent reserved strictly for nonlinear drive/saturation.
+    controls_[0]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceDrive)), true, Knob::Tier::hero);
     controls_[1]  = std::make_unique<Switch>  (*dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::voiceCurve)));
-    controls_[2]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceVelToDrive)));
+    controls_[2]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceVelToDrive)), false, Knob::Tier::standard);
     controls_[3]  = std::make_unique<Toggle>  (*dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::voiceFilterRouting)));
-    controls_[4]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceFilterOffset)));
+    controls_[4]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::voiceFilterOffset)), false, Knob::Tier::standard);
     controls_[5]  = std::make_unique<Stepper> (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::polyLimit)));
-    controls_[6]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busTapeDrive)), true);
-    controls_[7]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFold)), true);
-    controls_[29] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFilterCutoff)), true);
-    controls_[30] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFilterResonance)), true);
+    controls_[6]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busTapeDrive)), true, Knob::Tier::standard);
+    controls_[7]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFold)), true, Knob::Tier::standard);
+    controls_[29] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFilterCutoff)), false, Knob::Tier::standard);
+    controls_[30] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::busFilterResonance)), false, Knob::Tier::standard);
     controls_[8]  = std::make_unique<Switch>  (*dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::busOsFactor)), juce::String(), true);
-    controls_[9]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::outTrim)));
-    controls_[10] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::outMix)));
-    controls_[11] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusRate)));
-    controls_[12] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusDepth)));
-    controls_[13] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusMix)));
-    controls_[14] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbRoom)));
-    controls_[15] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbDamp)));
-    controls_[16] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbMix)));
-    controls_[27] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxDelayMix)), true);
-    controls_[28] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxDelayFeedback)), true);
-    controls_[17] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envAttack)));
-    controls_[18] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envDecay)));
-    controls_[19] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envSustain)));
-    controls_[20] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envRelease)));
-    controls_[21] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compThreshold)));
-    controls_[22] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compRatio)));
-    controls_[23] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compAttack)));
-    controls_[24] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compRelease)));
-    controls_[25] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compMakeup)));
-    controls_[26] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compMix)));
-    controls_[31] = std::make_unique<Toggle>  (*dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::voiceLegato)));
+    controls_[9]  = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::outTrim)), false, Knob::Tier::standard);
+    controls_[10] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::outMix)), false, Knob::Tier::standard);
+    controls_[11] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusRate)), false, Knob::Tier::utility);
+    controls_[12] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusDepth)), false, Knob::Tier::utility);
+    controls_[13] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxChorusMix)), false, Knob::Tier::utility);
+    controls_[14] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbRoom)), false, Knob::Tier::utility);
+    controls_[15] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbDamp)), false, Knob::Tier::utility);
+    controls_[16] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxReverbMix)), false, Knob::Tier::utility);
+    controls_[27] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxDelayMix)), false, Knob::Tier::utility);
+    controls_[28] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::fxDelayFeedback)), false, Knob::Tier::utility);
+    controls_[17] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envAttack)), false, Knob::Tier::standard);
+    controls_[18] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envDecay)), false, Knob::Tier::standard);
+    controls_[19] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envSustain)), false, Knob::Tier::standard);
+    controls_[20] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envRelease)), false, Knob::Tier::standard);
+    controls_[21] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compThreshold)), false, Knob::Tier::utility);
+    controls_[22] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compRatio)), false, Knob::Tier::utility);
+    controls_[23] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compAttack)), false, Knob::Tier::utility);
+    controls_[24] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compRelease)), false, Knob::Tier::utility);
+    controls_[25] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compMakeup)), false, Knob::Tier::utility);
+    controls_[26] = std::make_unique<Knob>    (*dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::compMix)), false, Knob::Tier::utility);
+    controls_[31] = std::make_unique<Toggle>  (*dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter (ParamIDs::voiceLegato)), juce::String(), true);
     envGraph_ = std::make_unique<EnvelopeGraph> (
         *dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envAttack)),
         *dynamic_cast<juce::RangedAudioParameter*> (apvts.getParameter (ParamIDs::envDecay)),
@@ -2049,8 +2399,8 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     addAndMakeVisible (compPathLabel_);
     compPathLabel_.setText ("POST BUS", juce::dontSendNotification);
     compPathLabel_.setJustificationType (juce::Justification::centredLeft);
-    compPathLabel_.setColour (juce::Label::textColourId, theme::inkSoft);
-    compPathLabel_.setFont (makeFont (8.0f, true));
+    compPathLabel_.setColour (juce::Label::textColourId, theme::inkMuted);
+    compPathLabel_.setFont (makeFont (theme::type::caption, false));
     addAndMakeVisible (gainReductionMeter_);
 
     const auto setKnobLabel = [] (std::unique_ptr<juce::Component>& c, const juce::String& s)
@@ -2115,29 +2465,27 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
     sfLabel_.setText ("SOUNDFONT", juce::dontSendNotification);
     sfLabel_.setJustificationType (juce::Justification::centredLeft);
     sfLabel_.setColour (juce::Label::textColourId, theme::mint);
-    sfLabel_.setFont (makeFont (9.0f, true));
+    sfLabel_.setFont (makeFont (theme::type::caption, true));
 
     addAndMakeVisible (sfDisplay_);
     sfDisplay_.setJustificationType (juce::Justification::centredLeft);
     sfDisplay_.setColour (juce::Label::textColourId, theme::ink);
     sfDisplay_.setColour (juce::Label::backgroundColourId, theme::displayBg);
-    sfDisplay_.setFont (makeDisplayFont (10.5f, false));
-    sfDisplay_.setOpaque (true);
+    sfDisplay_.setFont (makeDisplayFont (theme::type::body, false));
     refreshDisplay();
 
     addAndMakeVisible (bankDigits_);
     bankDigits_.setJustificationType (juce::Justification::centred);
     bankDigits_.setColour (juce::Label::textColourId, theme::displayOn);
     bankDigits_.setColour (juce::Label::backgroundColourId, theme::displayBg);
-    bankDigits_.setFont (makeDisplayFont (10.5f, true));
-    bankDigits_.setOpaque (true);
+    bankDigits_.setFont (makeDisplayFont (theme::type::body, true));
     updateBankDigits();
 
     addAndMakeVisible (outputLabel_);
     outputLabel_.setText ("OUT", juce::dontSendNotification);
     outputLabel_.setJustificationType (juce::Justification::centredRight);
     outputLabel_.setColour (juce::Label::textColourId, theme::inkSoft);
-    outputLabel_.setFont (makeFont (8.5f, true));
+    outputLabel_.setFont (makeFont (theme::type::caption, true));
 
     addAndMakeVisible (loadButton_);
     loadButton_.onClick = [this] { onLoadButtonClicked(); };
@@ -2154,7 +2502,6 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
         updateBankDigits();
     });
     addAndMakeVisible (*bankBrowser_);
-    refreshPresetList();
 
     presetOverlay_ = std::make_unique<PresetBrowserOverlay> (presetLibrary_);
     presetOverlay_->onLoadRequested = [this] (juce::String uuid) { loadPresetUuid (uuid); };
@@ -2188,6 +2535,7 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
         constrainer->setFixedAspectRatio (kDesignAspectRatio);
 
     setSize (juce::roundToInt (kDesignWidth), juce::roundToInt (kDesignHeight));
+    refreshPresetList();
 
     startTimerHz (20);
     activePreset_ = processor_.capturePreset();
@@ -2197,6 +2545,7 @@ RomplerEditor::RomplerEditor (RomplerProcessor& processorRef)
 
 RomplerEditor::~RomplerEditor()
 {
+    stopTimer();
     setLookAndFeel (nullptr);
 }
 
@@ -2320,23 +2669,20 @@ void RomplerEditor::paint (juce::Graphics& g)
         return juce::Rectangle<float> (canvas.getX() + x * s, canvas.getY() + y * s, w * s, h * s);
     };
 
-    const auto face = canvas.reduced (5.0f * s);
-    g.setColour (theme::body);
-    g.fillRoundedRectangle (face, 9.0f * s);
-    g.setColour (theme::bodyEdge);
-    g.drawRoundedRectangle (face.reduced (0.5f), 9.0f * s, 1.0f);
+    const auto face = canvas.reduced (4.0f * s);
+    drawLitPlate (g, face, theme::radius::lg * s, theme::body, theme::bodyEdge, true);
 
     // Restrained maker's seal beside the script signature.
-    drawMakerSeal (g, R (18.0f, 19.0f, 20.0f, 20.0f));
+    drawMakerSeal (g, R (16.0f, 18.0f, 22.0f, 22.0f));
 
     // Moonlit signature halo + crisp cursive brand engraving.
-    const auto sigRect = R (45.0f, 14.0f, 138.0f, 28.0f);
+    const auto sigRect = R (46.0f, 12.0f, 146.0f, 30.0f);
     juce::ColourGradient halo (theme::mintGlow.withAlpha (0.14f), sigRect.getCentre(),
                                juce::Colour (0x0010171f), sigRect.getTopLeft(), true);
     g.setGradientFill (halo);
-    g.fillRoundedRectangle (sigRect.expanded (16.0f * s, 6.0f * s), 12.0f * s);
+    g.fillRoundedRectangle (sigRect.expanded (16.0f * s, 6.0f * s), theme::radius::lg * s);
 
-    const auto sigFont = juce::Font (juce::FontOptions ("Snell Roundhand", 20.0f * s, juce::Font::italic)
+    const auto sigFont = juce::Font (juce::FontOptions ("Snell Roundhand", theme::type::title * s, juce::Font::italic)
                                          .withKerningFactor (0.02f));
     g.setFont (sigFont);
     g.setColour (juce::Colour (0x90000000));
@@ -2347,37 +2693,28 @@ void RomplerEditor::paint (juce::Graphics& g)
                       juce::Justification::centredLeft, 1, 0.9f);
 
     // Architectural header divider with celadon anchor bar.
-    const float ruleY = canvas.getY() + 53.5f * s;
+    const float ruleY = canvas.getY() + 56.0f * s;
     g.setColour (theme::panelRule);
     g.drawLine (canvas.getX() + 16.0f * s, ruleY, canvas.getRight() - 16.0f * s, ruleY, 1.0f);
     g.setColour (theme::mintDeep);
-    g.fillRect (canvas.getX() + 16.0f * s, ruleY - 0.5f, 44.0f * s, 1.5f);
+    g.fillRect (canvas.getX() + 16.0f * s, ruleY - 0.5f, 48.0f * s, 1.5f);
 
-    // SoundFont dock well + preset name frame.
+    // SoundFont dock well & performance wheel housing.
     if (! dockRect_.isEmpty())
-    {
-        const auto d = dockRect_.toFloat();
-        g.setColour (juce::Colour (0xff121a23));
-        g.fillRoundedRectangle (d, 5.0f * s);
-        g.setColour (theme::bodyEdge);
-        g.drawRoundedRectangle (d.reduced (0.5f), 5.0f * s, 1.0f);
-    }
+        drawLitPlate (g, dockRect_.toFloat(), theme::radius::md * s, theme::panelUtility, theme::bodyEdge, false);
 
     if (! wheelWellRect_.isEmpty())
-    {
-        const auto ww = wheelWellRect_.toFloat();
-        g.setColour (juce::Colour (0xff121a23));
-        g.fillRoundedRectangle (ww, 5.0f * s);
-        g.setColour (theme::bodyEdge);
-        g.drawRoundedRectangle (ww.reduced (0.5f), 5.0f * s, 1.0f);
-    }
+        drawLitPlate (g, wheelWellRect_.toFloat(), theme::radius::md * s, theme::panelUtility, theme::bodyEdge, false);
 
     const auto drawFrame = [&g] (juce::Rectangle<int> bounds)
     {
         if (bounds.isEmpty())
             return;
+        const auto bf = bounds.toFloat().reduced (0.5f);
+        g.setColour (juce::Colour (0x40000000));
+        g.drawHorizontalLine (juce::roundToInt (bf.getY() + 1.0f), bf.getX() + 4.0f, bf.getRight() - 4.0f);
         g.setColour (theme::panelEdge);
-        g.drawRoundedRectangle (bounds.toFloat().reduced (0.5f), 4.0f, 1.0f);
+        g.drawRoundedRectangle (bf, theme::radius::sm, 1.0f);
     };
     drawFrame (presetName_.getBounds());
     drawFrame (sfDisplay_.getBounds());
@@ -2396,19 +2733,42 @@ void RomplerEditor::paintOverChildren (juce::Graphics& g)
     if (! nocturneRect_.isEmpty() && (presetOverlay_ == nullptr || ! presetOverlay_->isVisible()))
     {
         const auto noct = nocturneRect_.toFloat();
-        drawSumieLandscape (g, noct, 0.92f);
-        g.setColour (theme::panelEdge);
-        g.drawRoundedRectangle (noct.reduced (0.5f), 4.0f, 1.0f);
+        drawSumieLandscape (g, noct, 0.94f);
+
+        // Recessed inner shadow & refined obsidian bezel.
+        g.setColour (juce::Colour (0x66000000));
+        g.drawHorizontalLine (juce::roundToInt (noct.getY() + 1.0f), noct.getX() + 4.0f, noct.getRight() - 4.0f);
+        g.setColour (theme::panelEdgeHi.withAlpha (0.80f));
+        g.drawRoundedRectangle (noct.reduced (0.5f), theme::radius::sm, 1.0f);
+
+        // Subtle live engine status engraving in bottom-left corner of the nocturne window.
+        const auto& apvts = processor_.getValueTreeState();
+        const int osIdx = apvts.getRawParameterValue (ParamIDs::busOsFactor) != nullptr
+            ? juce::jlimit (0, Choices::osFactor.size() - 1,
+                            static_cast<int> (apvts.getRawParameterValue (ParamIDs::busOsFactor)->load()))
+            : 2;
+        const int poly = apvts.getRawParameterValue (ParamIDs::polyLimit) != nullptr
+            ? juce::roundToInt (apvts.getRawParameterValue (ParamIDs::polyLimit)->load())
+            : 32;
+        const auto badge = Choices::osFactor[osIdx].toUpperCase()
+                         + juce::String::fromUTF8 (" OS  \xc2\xb7  ")
+                         + juce::String (poly) + "V";
+        g.setFont (makeDisplayFont (responsiveFontPt (theme::type::caption, s), true));
+        g.setColour (theme::inkSoft.withAlpha (0.80f));
+        g.drawFittedText (badge,
+                          juce::Rectangle<float> (noct.getX() + 8.0f * s, noct.getBottom() - 18.0f * s,
+                                                  noct.getWidth() - 16.0f * s, 14.0f * s).toNearestInt(),
+                          juce::Justification::centredLeft, 1, 0.85f);
     }
 
     // Subtle divider hairlines inside FX rail (Chorus | Reverb | Ping-Pong Delay).
     const auto fxBounds = fxBox_.getBounds().toFloat();
     if (! fxBounds.isEmpty() && (presetOverlay_ == nullptr || ! presetOverlay_->isVisible()))
     {
-        const float fxInnerX = fxBounds.getX() + 10.0f * s;
-        const float fxInnerW = fxBounds.getWidth() - 20.0f * s;
+        const float fxInnerX = fxBounds.getX() + 8.0f * s;
+        const float fxInnerW = fxBounds.getWidth() - 16.0f * s;
         const float colW = fxInnerW / 8.0f;
-        const float divTop = fxBounds.getY() + 28.0f * s;
+        const float divTop = fxBounds.getY() + 30.0f * s;
         const float divBot = fxBounds.getBottom() - 8.0f * s;
         g.setColour (theme::panelRule);
         g.drawLine (fxInnerX + 3.0f * colW, divTop, fxInnerX + 3.0f * colW, divBot, 1.0f);
@@ -2432,54 +2792,68 @@ void RomplerEditor::resized()
             juce::roundToInt (h * s));
     };
 
-    // Header (y = 12..50).
-    brandTitle_.setBounds (R (45, 12, 140, 26));
-    brandSub2_.setBounds  (R (192, 22, 210, 16));
-    presetName_.setBounds (R (668, 17, 240, 24));
-    presetDirtyIndicator_.setBounds (R (908, 17, 18, 24));
-    presetButton_.setBounds (R (934, 17, 90, 24));
+    // Keep header & dock typography aligned with window scale (>= 10.5px at 100%, >= 9.5px at min).
+    brandSub2_.setFont   (makeDisplayFont (responsiveFontPt (theme::type::caption, s), true));
+    presetName_.setFont  (makeDisplayFont (responsiveFontPt (theme::type::body, s), true));
+    compPathLabel_.setFont (makeFont      (responsiveFontPt (theme::type::caption, s), false));
+    sfLabel_.setFont     (makeFont        (responsiveFontPt (theme::type::caption, s), true));
+    sfDisplay_.setFont   (makeDisplayFont (responsiveFontPt (theme::type::body, s), false));
+    bankDigits_.setFont  (makeDisplayFont (responsiveFontPt (theme::type::body, s), true));
+    outputLabel_.setFont (makeFont        (responsiveFontPt (theme::type::caption, s), true));
 
-    // Left preset browser (x = 16..232, y = 62..378).
-    bankBrowser_->setBounds (R (16, 62, 216, 316));
+    // Header (y = 12..52, strict 4/8px grid).
+    brandTitle_.setBounds           (R (46,  12, 146, 30));
+    brandSub2_.setBounds            (R (196, 22, 236, 16));
+    presetName_.setBounds           (R (660, 16, 248, 28));
+    presetDirtyIndicator_.setBounds (R (908, 16, 16,  28));
+    presetButton_.setBounds         (R (928, 16, 96,  28));
 
-    // Top-right VOICE section (x = 242..1024, y = 62..210).
-    voiceBox_.setBounds (R (242, 62, 782, 148));
-    layoutVoiceControls (R (248, 86, 514, 118));
-    nocturneRect_ = R (772, 90, 240, 112);
+    // Left preset browser (x = 16..232, y = 64..380).
+    bankBrowser_->setBounds (R (16, 64, 216, 316));
 
-    // Middle-right BUS | COMP | ENVELOPE (y = 218..378).
-    busBox_.setBounds  (R (242, 218, 272, 160));
-    compBox_.setBounds (R (522, 218, 228, 160));
-    envBox_.setBounds  (R (758, 218, 266, 160));
+    // Top-right VOICE hero section (x = 240..1024, y = 64..212).
+    voiceBox_.setBounds (R (240, 64, 784, 148));
+    voiceBox_.setUiScale (s);
+    layoutVoiceControls (R (248, 92, 524, 114));
+    nocturneRect_ = R (780, 94, 232, 108);
 
-    layoutBusControls  (R (248, 244, 260, 130));
-    layoutCompControls (R (528, 244, 216, 130));
-    compPathLabel_.setBounds      (R (594, 222, 58, 16));
-    gainReductionMeter_.setBounds (R (656, 222, 84, 15));
+    // Middle-right BUS | COMP | ENVELOPE (x = 240..1024, y = 220..380, 8px gaps).
+    busBox_.setBounds  (R (240, 220, 284, 160));
+    busBox_.setUiScale (s);
+    compBox_.setBounds (R (532, 220, 228, 160));
+    compBox_.setUiScale (s);
+    envBox_.setBounds  (R (768, 220, 256, 160));
+    envBox_.setUiScale (s);
 
-    envGraph_->setBounds (R (768, 246, 246, 58));
-    layoutEnvControls    (R (764, 308, 254, 66));
+    layoutBusControls  (R (246, 248, 272, 126));
+    layoutCompControls (R (538, 248, 216, 126));
+    compPathLabel_.setBounds      (R (604, 225, 56, 16));
+    gainReductionMeter_.setBounds (R (664, 224, 88, 17));
 
-    // FX rail (y = 386..488, full width).
-    fxBox_.setBounds (R (16, 386, 1008, 102));
-    layoutFxControls (R (26, 412, 988, 72));
+    envGraph_->setBounds (R (776, 250, 240, 56));
+    layoutEnvControls    (R (774, 310, 244, 64));
 
-    // SoundFont & output dock (y = 496..534).
-    dockRect_ = R (16, 496, 1008, 38);
-    sfLabel_.setBounds     (R (28,  503, 74,  24));
-    sfDisplay_.setBounds   (R (106, 503, 456, 24));
-    bankDigits_.setBounds  (R (570, 503, 76,  24));
-    loadButton_.setBounds  (R (654, 503, 76,  24));
-    outputLabel_.setBounds (R (742, 503, 34,  24));
-    peakMeter_.setBounds   (R (782, 505, 230, 20));
+    // FX utility rail (y = 388..488, full width).
+    fxBox_.setBounds (R (16, 388, 1008, 100));
+    fxBox_.setUiScale (s);
+    layoutFxControls (R (24, 416, 992, 68));
 
-    // Performance wheels + Keybed (y = 542..658).
-    wheelWellRect_ = R (16, 542, 98, 116);
+    // SoundFont & output dock (y = 496..536).
+    dockRect_ = R (16, 496, 1008, 40);
+    sfLabel_.setBounds     (R (28,  502, 82,  28));
+    sfDisplay_.setBounds   (R (112, 502, 444, 28));
+    bankDigits_.setBounds  (R (564, 502, 80,  28));
+    loadButton_.setBounds  (R (652, 502, 80,  28));
+    outputLabel_.setBounds (R (740, 502, 36,  28));
+    peakMeter_.setBounds   (R (782, 505, 230, 22));
+
+    // Performance wheels + Keybed (y = 544..656).
+    wheelWellRect_ = R (16, 544, 96, 112);
     if (pitchWheel_)
-        pitchWheel_->setBounds (R (21, 546, 42, 108));
+        pitchWheel_->setBounds (R (20, 548, 42, 104));
     if (modWheel_)
-        modWheel_->setBounds   (R (67, 546, 42, 108));
-    keyboard_.setBounds        (R (122, 542, 902, 116));
+        modWheel_->setBounds   (R (66, 548, 42, 104));
+    keyboard_.setBounds        (R (120, 544, 904, 112));
 
     if (presetOverlay_ && presetOverlay_->isVisible())
         presetOverlay_->setBounds (getLocalBounds());
@@ -2487,27 +2861,32 @@ void RomplerEditor::resized()
 
 void RomplerEditor::layoutVoiceControls (juce::Rectangle<int> area)
 {
-    auto topRow = area.removeFromTop (juce::roundToInt (static_cast<float> (area.getHeight()) * 0.60f));
-    const int colW = topRow.getWidth() / 5;
-    auto placeTop = [&] (int idx, int col)
-    {
-        if (controls_[static_cast<size_t> (idx)])
-            controls_[static_cast<size_t> (idx)]->setBounds (
-                topRow.getX() + col * colW, topRow.getY(), colW, topRow.getHeight());
-    };
-    placeTop (0, 0);   // Drive
-    placeTop (2, 1);   // Vel -> Drive
-    placeTop (4, 2);   // Filter Offset
-    placeTop (5, 3);   // Polyphony
-    placeTop (31, 4);  // Legato
+    auto topRow = area.removeFromTop (juce::roundToInt (static_cast<float> (area.getHeight()) * 0.61f));
+    const int totalW = topRow.getWidth();
+    // Weighted columns give the hero DRIVE knob & wide VELOCITY > DRIVE extra breathing room.
+    const int w0 = juce::roundToInt (static_cast<float> (totalW) * 0.215f);
+    const int w1 = juce::roundToInt (static_cast<float> (totalW) * 0.215f);
+    const int w2 = juce::roundToInt (static_cast<float> (totalW) * 0.200f);
+    const int w3 = juce::roundToInt (static_cast<float> (totalW) * 0.185f);
+    const int w4 = totalW - w0 - w1 - w2 - w3;
+    const std::array<int, 5> colWidths { w0, w1, w2, w3, w4 };
+    const std::array<int, 5> topIndices { 0, 2, 4, 5, 31 };
 
-    area.removeFromTop (5);
-    const int curveW = juce::roundToInt (static_cast<float> (area.getWidth()) * 0.42f);
+    int x = topRow.getX();
+    for (std::size_t col = 0; col < colWidths.size(); ++col)
+    {
+        if (auto* ctrl = controls_[static_cast<std::size_t> (topIndices[col])].get())
+            ctrl->setBounds (x, topRow.getY(), colWidths[col], topRow.getHeight());
+        x += colWidths[col];
+    }
+
+    area.removeFromTop (theme::space::s4);
+    const int curveW = juce::roundToInt (static_cast<float> (area.getWidth()) * 0.44f);
     if (controls_[1])
         controls_[1]->setBounds (area.getX() + 4, area.getY(), curveW - 8, area.getHeight());
     if (controls_[3])
         controls_[3]->setBounds (area.getX() + curveW + 8, area.getY(),
-                                 juce::roundToInt (static_cast<float> (area.getWidth()) * 0.34f), area.getHeight());
+                                 juce::roundToInt (static_cast<float> (area.getWidth()) * 0.36f), area.getHeight());
 }
 
 void RomplerEditor::layoutBusControls (juce::Rectangle<int> area)
@@ -2695,6 +3074,22 @@ void RomplerEditor::timerCallback()
             presetDirty_ = nowDirty;
             refreshPresetHeader();
         }
+    }
+
+    const auto& apvts = processor_.getValueTreeState();
+    const int osIdx = apvts.getRawParameterValue (ParamIDs::busOsFactor) != nullptr
+        ? juce::jlimit (0, Choices::osFactor.size() - 1,
+                        static_cast<int> (apvts.getRawParameterValue (ParamIDs::busOsFactor)->load()))
+        : 2;
+    const int poly = apvts.getRawParameterValue (ParamIDs::polyLimit) != nullptr
+        ? juce::roundToInt (apvts.getRawParameterValue (ParamIDs::polyLimit)->load())
+        : 32;
+    if (osIdx != uiOsFactorIdx_ || poly != uiPolyLimit_)
+    {
+        uiOsFactorIdx_ = osIdx;
+        uiPolyLimit_ = poly;
+        if (! nocturneRect_.isEmpty())
+            repaint (nocturneRect_);
     }
 }
 

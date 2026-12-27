@@ -19,55 +19,90 @@ namespace aod
 {
 
 // Restrained nocturnal palette ("Aoi YUME / Blue Dream"):
-// aizome indigo-sumi chassis, slate-indigo module plates, warm rice-paper
+// aizome indigo-sumi chassis, tiered slate-indigo module plates, warm rice-paper
 // ivory legends, moonlit celadon indicators, and cinnabar/amber seal & drive accents.
+// Single top-left 45-degree light source across chassis, panels, wells, and knobs.
 namespace theme
 {
-    // Primary chassis and panel surfaces
+    // Spacing tokens (4 px grid)
+    namespace space
+    {
+        inline constexpr int s4  = 4;
+        inline constexpr int s8  = 8;
+        inline constexpr int s12 = 12;
+        inline constexpr int s16 = 16;
+        inline constexpr int s24 = 24;
+    }
+
+    // Corner radius tokens
+    namespace radius
+    {
+        inline constexpr float sm = 4.0f;
+        inline constexpr float md = 8.0f;
+        inline constexpr float lg = 12.0f;
+    }
+
+    // Typographic scale (5 steps, >= 10.5 px at 100% design scale)
+    namespace type
+    {
+        inline constexpr float caption = 10.5f;
+        inline constexpr float label   = 11.5f;
+        inline constexpr float body    = 12.5f;
+        inline constexpr float subhead = 14.0f;
+        inline constexpr float title   = 22.0f;
+    }
+
+    // Primary chassis and tiered panel surfaces
     inline juce::Colour body         { 0xff10171f };
-    inline juce::Colour body2        { 0xff0b1016 };
-    inline juce::Colour bodyEdge     { 0xff263442 };
+    inline juce::Colour body2        { 0xff0a0f15 };
+    inline juce::Colour bodyEdge     { 0xff283848 };
 
-    // Control panels - matte indigo-slate
-    inline juce::Colour panel        { 0xff17212c };
-    inline juce::Colour panelEdge    { 0xff2b3b4c };
-    inline juce::Colour panelRule    { 0xff253444 };
+    // Control panels - tiered indigo-slate (primary > secondary > utility)
+    inline juce::Colour panelPrimary { 0xff1a2532 };
+    inline juce::Colour panel        { 0xff16202b };
+    inline juce::Colour panelUtility { 0xff121b25 };
+    inline juce::Colour panelEdge    { 0xff2c3d4f };
+    inline juce::Colour panelEdgeHi  { 0xff3b5268 };
+    inline juce::Colour panelRule    { 0xff243343 };
 
-    // Text - warm rice-paper ivory & misty slate
-    inline juce::Colour ink          { 0xffede8d8 };
-    inline juce::Colour inkSoft      { 0xff8fa3b3 };
+    // Text - warm rice-paper ivory & high-contrast misty slate (>= 4.5:1 on panels)
+    inline juce::Colour ink          { 0xfff0ebdc };
+    inline juce::Colour inkSoft      { 0xffa7bac9 };
+    inline juce::Colour inkMuted     { 0xff8196a8 };
 
     // Moonlit celadon accents
     inline juce::Colour mint         { 0xff6cc2dc };
-    inline juce::Colour mintDeep     { 0xff367691 };
+    inline juce::Colour mintDeep     { 0xff356f88 };
+    inline juce::Colour mintSubtle   { 0xff295368 };
     inline juce::Colour mintGlow     { 0xffbbe5f2 };
 
-    // Hot / drive controls - warm amber-lacquer emphasis
-    inline juce::Colour hot          { 0xffd88c4b };
-    inline juce::Colour hotDeep      { 0xff9a5628 };
-    inline juce::Colour sealRed      { 0xffa84234 };
+    // Hot / drive controls - warm amber-lacquer emphasis (saturation only)
+    inline juce::Colour hot          { 0xffdf914d };
+    inline juce::Colour hotDeep      { 0xff9a5828 };
+    inline juce::Colour hotSubtle    { 0xff6d4122 };
+    inline juce::Colour sealRed      { 0xffae4435 };
 
-    // Knob materials
+    // Knob materials (45-deg top-left matte phenolic light grammar)
     inline juce::Colour knobCream    { 0xffece6d6 };
     inline juce::Colour knobShadow   { 0xff96a1ab };
-    inline juce::Colour knobWell     { 0xff070c12 };
-    inline juce::Colour knobSide     { 0xff111820 };
-    inline juce::Colour knobCap      { 0xff1c2630 };
-    inline juce::Colour knobCapHi    { 0xff5a6a78 };
-    inline juce::Colour knobRim      { 0xff7e8d9a };
-    inline juce::Colour knobPointer  { 0xfff5f1e4 };
+    inline juce::Colour knobWell     { 0xff060a0f };
+    inline juce::Colour knobSide     { 0xff101720 };
+    inline juce::Colour knobCap      { 0xff1d2834 };
+    inline juce::Colour knobCapHi    { 0xff465768 };
+    inline juce::Colour knobRim      { 0xff7e8f9e };
+    inline juce::Colour knobPointer  { 0xfff6f2e6 };
 
     // LED palette
-    inline juce::Colour ledRed       { 0xffc84e42 };
-    inline juce::Colour ledHot       { 0xffd88c4b };
+    inline juce::Colour ledRed       { 0xffd15145 };
+    inline juce::Colour ledHot       { 0xffdf914d };
     inline juce::Colour ledMint      { 0xff6cc2dc };
-    inline juce::Colour ledOff       { 0xff121c26 };
+    inline juce::Colour ledOff       { 0xff131e29 };
 
     // Display area - midnight obsidian
-    inline juce::Colour displayBg    { 0xff091119 };
+    inline juce::Colour displayBg    { 0xff081018 };
     inline juce::Colour displayFg    { 0xff132333 };
-    inline juce::Colour displayOn    { 0xff8fd4e8 };
-    inline juce::Colour keyFelt      { 0xff6a2b26 };
+    inline juce::Colour displayOn    { 0xff96d9ec };
+    inline juce::Colour keyFelt      { 0xff702c27 };
 }
 
 inline juce::Font makeFont (float pt, bool bold)
@@ -92,9 +127,10 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto area = getLocalBounds().reduced (1);
-        if (isOpaque())
+        const auto bg = findColour (juce::Label::backgroundColourId);
+        if (! bg.isTransparent())
         {
-            g.setColour (findColour (juce::Label::backgroundColourId));
+            g.setColour (bg);
             g.fillRoundedRectangle (area.toFloat(), 4.0f);
         }
         const auto text = getText();
@@ -127,14 +163,21 @@ private:
 class SectionBox final : public juce::Component
 {
 public:
-    explicit SectionBox (const juce::String& title, const juce::String& subtitle = {});
+    enum class Tier { primary, secondary, utility };
+
+    explicit SectionBox (const juce::String& title,
+                         const juce::String& subtitle = {},
+                         Tier tier = Tier::secondary);
     ~SectionBox() override;
+    void setUiScale (float scale);
     void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
     DepthLabel title_;
     DepthLabel subtitle_;
+    Tier tier_ = Tier::secondary;
+    float uiScale_ = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SectionBox)
 };
@@ -146,7 +189,11 @@ class Knob final : public juce::Component,
                    private juce::Timer
 {
 public:
-    explicit Knob (juce::RangedAudioParameter& param, bool hot = false);
+    enum class Tier { hero, standard, utility };
+
+    explicit Knob (juce::RangedAudioParameter& param,
+                   bool hot = false,
+                   Tier tier = Tier::standard);
     ~Knob() override;
 
     void setNameOverride (const juce::String& label)
@@ -168,6 +215,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -196,7 +245,9 @@ private:
     DepthLabel name_;
     std::unique_ptr<juce::SliderParameterAttachment> attachment_;
     float lastDragY_ = 0.0f;
+    Tier tier_ = Tier::standard;
     bool hot_ = false;
+    bool hovered_ = false;
     bool readoutVisible_ = false;
     bool pressed_ = false;
     bool atInit_ = true;
@@ -220,6 +271,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -240,6 +293,7 @@ private:
     juce::Rectangle<int> pill_;
     float lastDragY_ = 0.0f;
     bool steppedByDrag_ = false;
+    bool hovered_ = false;
     bool leds_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Switch)
@@ -249,7 +303,9 @@ class Toggle final : public juce::Component,
                      public juce::SettableTooltipClient
 {
 public:
-    explicit Toggle (juce::AudioParameterChoice& param, const juce::String& label = {});
+    explicit Toggle (juce::AudioParameterChoice& param,
+                     const juce::String& label = {},
+                     bool labelAtBottom = false);
     ~Toggle() override;
 
     void setLabel (const juce::String& s)
@@ -261,6 +317,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
 
     bool keyPressed (const juce::KeyPress&) override;
@@ -274,6 +332,8 @@ private:
     juce::ComboBox box_;
     std::unique_ptr<juce::ComboBoxParameterAttachment> attachment_;
     juce::Rectangle<int> pill_;
+    bool labelAtBottom_ = false;
+    bool hovered_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Toggle)
 };
@@ -286,6 +346,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -297,6 +359,7 @@ private:
     DepthLabel label_;
     float value_ = 0.0f;
     bool dragging_ = false;
+    bool hovered_ = false;
     float dragStartY_ = 0.0f;
     float dragStartValue_ = 0.0f;
 
@@ -311,6 +374,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -322,6 +387,7 @@ private:
     DepthLabel label_;
     float value_ = 0.0f;
     bool dragging_ = false;
+    bool hovered_ = false;
     float dragStartY_ = 0.0f;
     float dragStartValue_ = 0.0f;
 
@@ -346,6 +412,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -369,6 +437,7 @@ private:
     juce::Rectangle<int> readoutRect_;
     float lastDragY_ = 0.0f;
     bool dragged_ = false;
+    bool hovered_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Stepper)
 };
@@ -387,9 +456,11 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
 
 private:
-    static constexpr int numSegments = 8;
+    static constexpr int numSegments = 16;
     static constexpr float clipThreshold = 0.98f;
+    static constexpr float peakHoldFall = 0.025f;
     float level_ = 0.0f;
+    float peakHold_ = 0.0f;
     bool clipped_ = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PeakMeter)
@@ -547,6 +618,7 @@ public:
     void resized() override;
 
     [[nodiscard]] juce::Rectangle<int> getSkinCanvasBoundsForTesting() const noexcept;
+    void syncFromProcessor() { timerCallback(); }
 
 private:
     RomplerProcessor& processor_;
@@ -599,6 +671,8 @@ private:
 
     std::uint64_t uiNotesLo_ = 0;
     std::uint64_t uiNotesHi_ = 0;
+    int uiOsFactorIdx_ = -1;
+    int uiPolyLimit_ = -1;
 
     std::unique_ptr<juce::TooltipWindow> tooltipWindow_;
 
