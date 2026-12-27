@@ -1,5 +1,7 @@
 # Aoi YUME
 
+**English** | [한국어](README.ko.md)
+
 Aoi YUME (*Blue Dream*) is a polyphonic SoundFont 2 (`.sf2`) rompler instrument by **EON Audio**. It pairs sample-accurate SF2 playback with per-voice nonlinear saturation, an oversampled master bus (tape drive, wavefolder, and resonant low-pass filter), a zero-latency post-bus compressor, and stereo modulation/time effects.
 
 ![Aoi YUME interface](docs/aoi-yume-ui.png)
