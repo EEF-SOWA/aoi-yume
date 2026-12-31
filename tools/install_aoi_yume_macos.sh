@@ -22,9 +22,9 @@ require_identity() {
     if plutil -lint "$plist" >/dev/null 2>&1; then
         metadata="$(plutil -p "$plist")"
         [[ "$metadata" == *'"CFBundleName" => "Aoi YUME"'* ]] || { print -u2 "Unexpected product name in $plist"; return 1; }
-        [[ "$metadata" == *'"CFBundleIdentifier" => "com.eonlab.aoi-yume"'* ]] || { print -u2 "Unexpected bundle ID in $plist"; return 1; }
+        [[ "$metadata" == *'"CFBundleIdentifier" => "audio.eon.aoi-yume"'* ]] || { print -u2 "Unexpected bundle ID in $plist"; return 1; }
         if [[ "$metadata" == *'"AudioComponents"'* ]]; then
-            [[ "$metadata" == *'"manufacturer" => "EonL"'* ]] || { print -u2 "Unexpected AU manufacturer in $plist"; return 1; }
+            [[ "$metadata" == *'"manufacturer" => "EONA"'* ]] || { print -u2 "Unexpected AU manufacturer in $plist"; return 1; }
             [[ "$metadata" == *'"subtype" => "AoYu"'* ]] || { print -u2 "Unexpected AU subtype in $plist"; return 1; }
         fi
     fi

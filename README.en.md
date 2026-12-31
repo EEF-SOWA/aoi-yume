@@ -34,7 +34,7 @@ The audio callback (`processBlock`) runs without heap allocation, locks, file I/
 
 ## Formats and requirements
 
-- **Formats**: VST3, Audio Unit (`aumu`, subtype `AoYu`, manufacturer `EonL`), and Standalone
+- **Formats**: VST3, Audio Unit (`aumu`, subtype `AoYu`, manufacturer `EONA`), and Standalone
 - **Platform**: macOS (primary target; ad-hoc signed during build). Core C++20 libraries and plugin targets also build and pass tests on Ubuntu 24.04 in CI.
 - **Build tools**: CMake 3.22+, Ninja, C++20 compiler (Xcode Command Line Tools on macOS)
 - **Dependencies**: JUCE `8.0.14`, Catch2 `v3.7.1`, and `melatonin_inspector` (Debug inspector) are fetched automatically via CMake `FetchContent`.
@@ -149,7 +149,7 @@ Results below were run directly on this revision (macOS arm64, `build-plugin`, l
 | `codesign --verify --deep --strict` | Built VST3, AU, Standalone bundles | Pass (exit `0`, ad-hoc signed) |
 | `./tools/test_aoi_yume_packaging.sh` | Temporary ZIP / `.pkg` / install fixture | Pass (exit `0`) |
 | `ui_shot --demo docs/aoi-yume-ui.png 1040 670` | Offscreen editor render (`1040×670`) | Pass (exit `0`) |
-| `pluginval` (AU) & `auval -v aumu AoYu EonL` | Newly built AU (`EON Audio: Aoi YUME`) | **Unverified** — macOS `AudioComponentRegistrar` resolves the previously installed AU in `~/Library/Audio/Plug-Ins/Components/` until the new build is installed |
+| `pluginval` (AU) & `auval -v aumu AoYu EONA` | Newly built AU (`EON Audio: Aoi YUME`) | **Unverified** — macOS `AudioComponentRegistrar` resolves the previously installed AU in `~/Library/Audio/Plug-Ins/Components/` until the new build is installed |
 | DAW host load & listening (REAPER) | VST3 / AU in host | **Unverified** — requires manual DAW confirmation |
 
 ## Known limitations

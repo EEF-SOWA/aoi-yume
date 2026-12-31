@@ -1,12 +1,12 @@
 juce_add_plugin(EONDS50
-    PLUGIN_MANUFACTURER_CODE    EonL
+    PLUGIN_MANUFACTURER_CODE    EONA
     PLUGIN_CODE                 AoYu
     FORMATS                     VST3 AU Standalone
     PRODUCT_NAME                "Aoi YUME"
     DESCRIPTION                 "Polyphonic SF2 rompler with per-voice nonlinear drive"
     COMPANY_NAME                "EON Audio"
     COMPANY_COPYRIGHT           "Copyright (c) 2026 EON Audio"
-    BUNDLE_ID                   com.eonlab.aoi-yume
+    BUNDLE_ID                   audio.eon.aoi-yume
     IS_SYNTH                    TRUE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE

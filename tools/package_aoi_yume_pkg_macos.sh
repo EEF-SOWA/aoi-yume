@@ -5,7 +5,7 @@ repo_root="${0:A:h:h}"
 build_root="${BUILD_ROOT:-$repo_root/build-plugin/plugins/rompler/EONDS50_artefacts/RelWithDebInfo}"
 dist_root="${DIST_ROOT:-$repo_root/dist}"
 pkg_path="${PKG_PATH:-$dist_root/Aoi-YUME-macOS.pkg}"
-pkg_identifier="${PKG_IDENTIFIER:-com.eonlab.aoi-yume.pkg}"
+pkg_identifier="${PKG_IDENTIFIER:-audio.eon.aoi-yume.pkg}"
 pkg_version="${PKG_VERSION:-}"
 skip_signature="${SKIP_SIGNATURE:-0}"
 pkg_sign_identity="${PKG_SIGN_IDENTITY:-}"
@@ -57,9 +57,9 @@ require_identity() {
     local metadata
     metadata="$(plutil -p "$plist")"
     [[ "$metadata" == *'"CFBundleName" => "Aoi YUME"'* ]] || { print -u2 "Unexpected product name in $plist"; return 1; }
-    [[ "$metadata" == *'"CFBundleIdentifier" => "com.eonlab.aoi-yume"'* ]] || { print -u2 "Unexpected bundle ID in $plist"; return 1; }
+    [[ "$metadata" == *'"CFBundleIdentifier" => "audio.eon.aoi-yume"'* ]] || { print -u2 "Unexpected bundle ID in $plist"; return 1; }
     if [[ "$metadata" == *'"AudioComponents"'* ]]; then
-        [[ "$metadata" == *'"manufacturer" => "EonL"'* ]] || { print -u2 "Unexpected AU manufacturer in $plist"; return 1; }
+        [[ "$metadata" == *'"manufacturer" => "EONA"'* ]] || { print -u2 "Unexpected AU manufacturer in $plist"; return 1; }
         [[ "$metadata" == *'"subtype" => "AoYu"'* ]] || { print -u2 "Unexpected AU subtype in $plist"; return 1; }
     fi
 }

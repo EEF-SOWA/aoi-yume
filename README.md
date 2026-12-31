@@ -34,7 +34,7 @@ MIDI + SF2 Voices (band-limited playback, ADSR, per-voice drive & filter)
 
 ## 포맷 및 요구 사항
 
-- **포맷**: VST3, Audio Unit(`aumu`, subtype `AoYu`, manufacturer `EonL`), Standalone
+- **포맷**: VST3, Audio Unit(`aumu`, subtype `AoYu`, manufacturer `EONA`), Standalone
 - **플랫폼**: macOS(주요 타깃; 빌드 중 ad-hoc 서명 적용). 코어 C++20 라이브러리와 플러그인 타깃은 CI의 Ubuntu 24.04 환경에서도 빌드 및 테스트를 통과합니다.
 - **빌드 도구**: CMake 3.22+, Ninja, C++20 컴파일러(macOS에서는 Xcode Command Line Tools)
 - **의존성**: JUCE `8.0.14`, Catch2 `v3.7.1`, `melatonin_inspector`(Debug 인스펙터)가 CMake `FetchContent`를 통해 자동으로 내려받아집니다.
@@ -149,7 +149,7 @@ ctest --preset plugin --output-on-failure
 | `codesign --verify --deep --strict` | 빌드된 VST3, AU, Standalone 번들 | Pass (exit `0`, ad-hoc 서명) |
 | `./tools/test_aoi_yume_packaging.sh` | 임시 ZIP / `.pkg` / 설치 픽스처 | Pass (exit `0`) |
 | `ui_shot --demo docs/aoi-yume-ui.png 1040 670` | 오프스크린 에디터 렌더링 (`1040×670`) | Pass (exit `0`) |
-| `pluginval` (AU) & `auval -v aumu AoYu EonL` | 새로 빌드된 AU (`EON Audio: Aoi YUME`) | **미검증 (Unverified)** — 새 빌드를 설치하기 전까지 macOS `AudioComponentRegistrar`가 `~/Library/Audio/Plug-Ins/Components/`의 기존 설치된 AU를 참조함 |
+| `pluginval` (AU) & `auval -v aumu AoYu EONA` | 새로 빌드된 AU (`EON Audio: Aoi YUME`) | **미검증 (Unverified)** — 새 빌드를 설치하기 전까지 macOS `AudioComponentRegistrar`가 `~/Library/Audio/Plug-Ins/Components/`의 기존 설치된 AU를 참조함 |
 | DAW 호스트 로드 및 청음 (REAPER) | 호스트 내 VST3 / AU | **미검증 (Unverified)** — 수동 DAW 확인 필요 |
 
 ## 알려진 제한 사항

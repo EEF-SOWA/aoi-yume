@@ -7,9 +7,9 @@ fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/aoi-yume-package-test.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
 
 cmake_source="$(<"$repo_root/plugins/rompler/CMakeLists.txt")"
-[[ "$cmake_source" == *$'PLUGIN_MANUFACTURER_CODE    EonL'* ]]
+[[ "$cmake_source" == *$'PLUGIN_MANUFACTURER_CODE    EONA'* ]]
 [[ "$cmake_source" == *$'PLUGIN_CODE                 AoYu'* ]]
-[[ "$cmake_source" == *$'BUNDLE_ID                   com.eonlab.aoi-yume'* ]]
+[[ "$cmake_source" == *$'BUNDLE_ID                   audio.eon.aoi-yume'* ]]
 
 build_root="$fixture_root/build"
 dist_root="$fixture_root/dist"
@@ -27,7 +27,7 @@ for pair in \
     <key>CFBundleName</key>
     <string>Aoi YUME</string>
     <key>CFBundleIdentifier</key>
-    <string>com.eonlab.aoi-yume</string>
+    <string>audio.eon.aoi-yume</string>
 </dict>
 </plist>
 PLIST

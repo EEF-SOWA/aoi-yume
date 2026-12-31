@@ -89,7 +89,7 @@ f31a22199c496660a0fc979bce487651c64c04c187e345f906d48b1526f08356  Dr._Mario_64_S
 3. `pluginval_vst3_strictness10` 통과 — CTest 타깃으로 등록되어 있다
    (`/Applications/pluginval.app`이 없으면 CMake 경고만 내고 이 테스트가 등록되지 않는다)
 4. 호스트 로딩 확인 — `linecheck`로 VST3/AU를 검증한다(`~/dev/audio/knowledge/plugin-rules.md`).
-   AU는 먼저 `auval -v aumu AoYu EonL`이 통과해야 한다
+   AU는 먼저 `auval -v aumu AoYu EONA`이 통과해야 한다
 5. 실제 청취 확인
 
 "빌드됐다"를 "동작한다"로 보고하지 말 것. 4·5단계는 사용자만 확인할 수 있으므로,
